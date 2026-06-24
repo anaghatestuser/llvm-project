@@ -25,6 +25,7 @@
 #include "llvm/Support/Compiler.h"
 #include "llvm/Transforms/Vectorize/SandboxVectorizer/DependencyGraph.h"
 #include <queue>
+#include <variant>
 
 namespace llvm::sandboxir {
 
@@ -170,6 +171,67 @@ public:
 #endif
 };
 
+/// The scheduling point points to the top-of-schedule (i.e., the top-most
+/// instruction of the top bundle) during bottom-up scheduling or the bottom of
+/// the schedule (i.e., the bottom-most instruction of the bottom bundle) during
+/// top-down.
+/// This points to the top-most instruction scheduled in the last scheduling
+/// attempt in bottom-up scheduling. If this is the first scheduling attempt
+/// we need the scheduling front to still point to a hypothetical last
+/// scheduling point. In bottom-up this can be at BB.end() but in top-down this
+/// can be before BB.begin(). This is why a BasicBlock::iterator is not
+/// suitable for this.
+class SchedulingPoint {
+  /// If Where contains a Block, then we are pointing before BB.begin(),
+  /// otherwise if it contains an iterator then we point to anywhere in the BB
+  /// or at BB.end().
+  std::variant<BasicBlock::iterator, BasicBlock *> Where;
+
+public:
+  SchedulingPoint(BasicBlock::iterator It) : Where(It) {}
+  SchedulingPoint(Instruction &I) : SchedulingPoint(I.getIterator()) {}
+  SchedulingPoint(BasicBlock &BB) : Where(&BB) {}
+  BasicBlock *beforeBegin() const {
+    if (std::holds_alternative<BasicBlock::iterator>(Where))
+      return nullptr;
+    return std::get<BasicBlock *>(Where);
+  }
+  BasicBlock *atEnd() const {
+    if (std::holds_alternative<BasicBlock *>(Where))
+      return nullptr;
+    auto It = std::get<BasicBlock::iterator>(Where);
+    return It == It.getNodeParent()->end() ? It.getNodeParent() : nullptr;
+  }
+  Instruction *atInstr() const {
+    assert(!beforeBegin() && !atEnd() && "Expected not before/after BB!");
+    return &*std::get<BasicBlock::iterator>(Where);
+  }
+  operator Instruction *() const { return atInstr(); }
+  BasicBlock::iterator getIterator() const {
+    assert(!beforeBegin() && "Expected in/after BB!");
+    return std::get<BasicBlock::iterator>(Where);
+  }
+  operator BasicBlock::iterator() const { return getIterator(); }
+  SchedulingPoint getNext() const {
+    assert(!atEnd() && "Expected before/in BB!");
+    if (BasicBlock *BB = beforeBegin())
+      return BB->begin();
+    return std::next(getIterator());
+  }
+  SchedulingPoint getPrev() const {
+    assert(!beforeBegin() && "Expected in/after BB!");
+    auto It = getIterator();
+    auto *BB = It.getNodeParent();
+    if (It == BB->begin())
+      return *BB;
+    return std::prev(It);
+  }
+#ifndef NDEBUG
+  void print(raw_ostream &OS) const;
+  LLVM_DUMP_METHOD void dump() const;
+#endif
+};
+
 /// The list scheduler.
 class Scheduler {
   /// This is a list-scheduler and this is the list containing the instructions
@@ -181,10 +243,12 @@ class Scheduler {
   DependencyGraph DAG;
   friend class SchedulerInternalsAttorney; // For DAG.
   Context &Ctx;
-  /// This is the top of the schedule, i.e. the location where the scheduler
-  /// is about to place the scheduled instructions. It gets updated as we
-  /// schedule.
-  std::optional<BasicBlock::iterator> ScheduleTopItOpt;
+  /// This is the top of the schedule during bottom-up scheduling and the bottom
+  /// of the schedule during top-down. It points to the position of the last
+  /// top-most/bottom-most instruction scheduled. It may get updated after every
+  /// trySchedule() attempt, regardless of whether scheduling succeeded or not.
+  /// It is nullopt if we have not scheduled before.
+  std::optional<SchedulingPoint> ScheduleTopItOpt;
   // TODO: This is wasting memory in exchange for fast removal using a raw ptr.
   DenseMap<SchedBundle *, std::unique_ptr<SchedBundle>> Bndls;
   /// The BB that we are currently scheduling.
