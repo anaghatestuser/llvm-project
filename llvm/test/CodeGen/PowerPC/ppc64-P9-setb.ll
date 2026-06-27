@@ -1411,3 +1411,34 @@ entry:
   store i32 %sel, ptr %sel.out, align 4
   ret void
 }
+
+; Should NOT be turned into setb
+
+define i64 @setbf_unsigned_zext(float %a, float %b) {
+; CHECK-LABEL: setbf_unsigned_zext:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    fcmpu cr0, f1, f2
+; CHECK-NEXT:    li r3, 1
+; CHECK-NEXT:    li r4, -1
+; CHECK-NEXT:    crnor 4*cr5+lt, gt, eq
+; CHECK-NEXT:    isel r3, 0, r3, 4*cr5+lt
+; CHECK-NEXT:    cror 4*cr5+lt, lt, eq
+; CHECK-NEXT:    isel r3, r4, r3, 4*cr5+lt
+; CHECK-NEXT:    blr
+;
+; CHECK-PWR8-LABEL: setbf_unsigned_zext:
+; CHECK-PWR8:       # %bb.0:
+; CHECK-PWR8-NEXT:    fcmpu cr0, f1, f2
+; CHECK-PWR8-NEXT:    li r3, 1
+; CHECK-PWR8-NEXT:    li r4, -1
+; CHECK-PWR8-NEXT:    crnor 4*cr5+lt, gt, eq
+; CHECK-PWR8-NEXT:    isel r3, 0, r3, 4*cr5+lt
+; CHECK-PWR8-NEXT:    cror 4*cr5+lt, lt, eq
+; CHECK-PWR8-NEXT:    isel r3, r4, r3, 4*cr5+lt
+; CHECK-PWR8-NEXT:    blr
+  %t1 = fcmp ult float %a, %b
+  %t2 = fcmp ugt float %a, %b
+  %t3 = zext i1 %t2 to i64
+  %t4 = select i1 %t1, i64 -1, i64 %t3
+  ret i64 %t4
+}
