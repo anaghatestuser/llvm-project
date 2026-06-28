@@ -163,6 +163,12 @@ void GDBRemoteCommunicationServerLLGS::RegisterPacketHandlers() {
       StringExtractorGDBRemote::eServerPacketType_jThreadsInfo,
       &GDBRemoteCommunicationServerLLGS::Handle_jThreadsInfo);
   RegisterMemberFunctionHandler(
+      StringExtractorGDBRemote::eServerPacketType_jAddressSpacesInfo,
+      &GDBRemoteCommunicationServerLLGS::Handle_jAddressSpacesInfo);
+  RegisterMemberFunctionHandler(
+      StringExtractorGDBRemote::eServerPacketType_qMemRead,
+      &GDBRemoteCommunicationServerLLGS::Handle_qMemRead);
+  RegisterMemberFunctionHandler(
       StringExtractorGDBRemote::eServerPacketType_qWatchpointSupportInfo,
       &GDBRemoteCommunicationServerLLGS::Handle_qWatchpointSupportInfo);
   RegisterMemberFunctionHandler(
@@ -3910,6 +3916,83 @@ GDBRemoteCommunicationServerLLGS::Handle_jThreadsInfo(
 }
 
 GDBRemoteCommunication::PacketResult
+GDBRemoteCommunicationServerLLGS::Handle_jAddressSpacesInfo(
+    StringExtractorGDBRemote &packet) {
+  Log *log = GetLog(LLDBLog::Process);
+
+  // Ensure we have a process.
+  if (!m_current_process ||
+      (m_current_process->GetID() == LLDB_INVALID_PROCESS_ID)) {
+    LLDB_LOG(log, "failed, no process available");
+    return SendErrorResponse(Status::FromErrorString("invalid process"));
+  }
+
+  std::vector<AddressSpaceInfo> address_spaces =
+      m_current_process->GetAddressSpaces();
+  if (address_spaces.empty())
+    return SendUnimplementedResponse(packet.GetStringRef().data());
+
+  StreamGDBRemote response;
+  response.PutAsJSONArray(address_spaces, /*hex_ascii=*/false);
+  return SendPacketNoLock(response.GetString());
+}
+
+GDBRemoteCommunication::PacketResult
+GDBRemoteCommunicationServerLLGS::Handle_qMemRead(
+    StringExtractorGDBRemote &packet) {
+  Log *log = GetLog(LLDBLog::Process);
+
+  if (!m_current_process ||
+      (m_current_process->GetID() == LLDB_INVALID_PROCESS_ID)) {
+    LLDB_LOG(log, "failed, no process available");
+    return SendErrorResponse(Status::FromErrorString("invalid process"));
+  }
+
+  // Parse the "qMemRead:addr:<hex>;space:<hex>;length:<hex>;" fields.
+  llvm::StringRef body = packet.GetStringRef();
+  body.consume_front("qMemRead:");
+  std::optional<uint64_t> addr, space, length;
+  while (!body.empty()) {
+    std::pair<llvm::StringRef, llvm::StringRef> split = body.split(';');
+    llvm::StringRef field = split.first;
+    body = split.second;
+    if (field.empty())
+      continue;
+    std::pair<llvm::StringRef, llvm::StringRef> kv = field.split(':');
+    uint64_t parsed;
+    if (kv.second.getAsInteger(16, parsed))
+      return SendIllFormedResponse(packet, "invalid qMemRead field");
+    if (kv.first == "addr")
+      addr = parsed;
+    else if (kv.first == "space")
+      space = parsed;
+    else if (kv.first == "length")
+      length = parsed;
+  }
+  if (!addr || !space || !length)
+    return SendIllFormedResponse(packet, "missing qMemRead field");
+  if (*length == 0)
+    return SendErrorResponse(Status::FromErrorString("zero-length qMemRead"));
+
+  std::string buf(*length, '\0');
+  size_t bytes_read = 0;
+  Status error = m_current_process->ReadMemoryInAddressSpace(
+      *addr, *space, &buf[0], *length, bytes_read);
+  LLDB_LOG(log,
+           "ReadMemoryInAddressSpace(addr={0:x}, space={1}) read {2} of {3} "
+           "bytes (error: {4})",
+           *addr, *space, bytes_read, *length, error);
+  if (error.Fail())
+    return SendErrorResponse(error);
+  if (bytes_read == 0)
+    return SendErrorResponse(Status::FromErrorString("read zero bytes"));
+
+  StreamGDBRemote response;
+  response.PutBytesAsRawHex8(buf.data(), bytes_read);
+  return SendPacketNoLock(response.GetString());
+}
+
+GDBRemoteCommunication::PacketResult
 GDBRemoteCommunicationServerLLGS::Handle_qWatchpointSupportInfo(
     StringExtractorGDBRemote &packet) {
   // Fail if we don't have a current process.
@@ -4496,6 +4579,8 @@ std::vector<std::string> GDBRemoteCommunicationServerLLGS::HandleFeatures(
     ret.push_back("memory-tagging+");
   if (bool(plugin_features & Extension::savecore))
     ret.push_back("qSaveCore+");
+  if (bool(plugin_features & Extension::address_spaces))
+    ret.push_back("address-spaces+");
   if (!m_accelerator_plugins.empty())
     ret.push_back("accelerator-plugins+");
 

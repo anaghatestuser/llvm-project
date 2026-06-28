@@ -825,6 +825,64 @@ This is a performance optimization, which speeds up debugging by avoiding
 multiple round-trips for retrieving thread information. The information from this
 packet can be retrieved using a combination of `qThreadStopInfo` and `m` packets.
 
+## jAddressSpacesInfo
+
+Ask the server for the address spaces the process exposes.
+
+Most processes have a single, flat address space, but some (such as GPUs) have
+multiple address spaces where the same numeric address refers to different
+storage depending on the address space (for example global, local, private or
+generic memory). This packet lets the client discover those address spaces.
+
+This packet requires the `address-spaces+` feature from `qSupported`, which a
+server only advertises when its process exposes address spaces.
+
+The response is a JSON array of dictionaries, one per address space:
+```
+    [
+      {"name":"global","value":1},
+      {"name":"local","value":2}
+    ]
+```
+
+Each dictionary has the following keys:
+
+* `name`: the human readable name of the address space.
+* `value`: the integer identifier of the address space.
+
+If a server that advertised `address-spaces+` has no address spaces to report,
+it replies with an unsupported (empty) response.
+
+**Priority To Implement:** Low
+
+Only needed for targets that expose more than one address space.
+
+## qMemRead
+
+Read memory from a specific address space of the process (see
+`jAddressSpacesInfo`), where the same numeric address can refer to different
+storage depending on the address space, so a plain `m`/`x` read is not enough.
+
+This packet requires the `address-spaces+` feature from `qSupported`.
+
+It has three `key:value` fields, each terminated by `;`, with all values in
+base 16:
+```
+    qMemRead:addr:1000;space:1;length:4;
+```
+
+* `addr`: the address to read from.
+* `space`: the integer identifier of the address space (the `value` reported by
+  `jAddressSpacesInfo`).
+* `length`: the number of bytes to read.
+
+The response is the requested bytes as raw hex (two hex digits per byte), or an
+error (`Exx`) if the process cannot read from the given address space.
+
+**Priority To Implement:** Low
+
+Only needed for targets that expose more than one address space.
+
 ### MultiMemRead
 
 Read memory from multiple memory ranges.
