@@ -7,6 +7,7 @@
 
 # CHECK-LABEL: name: smrd_vmem_may_alias_war
 # CHECK:      S_LOAD_DWORD_IMM
+# CHECK-NEXT: S_WAITCNT
 # CHECK-NEXT: GLOBAL_STORE_DWORD_SADDR
 --- |
   target triple = "amdgcn"
