@@ -16,6 +16,8 @@
 #include "src/__support/FPUtil/PolyEval.h"
 #include "src/__support/FPUtil/bfloat16.h"
 #include "src/__support/FPUtil/cast.h"
+#include "src/__support/FPUtil/multiply_add.h"
+#include "src/__support/FPUtil/nearest_integer.h"
 #include "src/__support/macros/config.h"
 #include "src/__support/macros/optimization.h"
 #include "src/__support/math/log.h"
@@ -26,17 +28,22 @@ namespace math {
 // lgamma_positive_d: compute lgamma(x) for x > 0, returning double.
 //
 // Takes double so callers can pass (1.0 + ax) without float precision loss.
+// The double return is necessary to avoid double-rounding: the final
+// fputil::cast<bfloat16> needs the full double precision so it can correctly
+// break ties (see the 0x35E5 example in lgammabf16 below).
 //
-// For x < 8, applies the recurrence lgamma(x) = lgamma(x+1) - ln(x) until
+// For x < 4, applies the recurrence lgamma(x) = lgamma(x+1) - ln(x) until
 // x reaches [4, 8), then evaluates the polynomial. This is critical because
 // the [2,3) polynomial has max_rel_err=9.98e-6 which, near its edges (t near
 // +0.5 or -0.5), causes ~6e-6 absolute error. After subtracting ln(x), the
 // result near x=1 or x=2 can be as small as ~0.002, giving ~0.45 ULP error --
 // which fails the directed-rounding tolerance test. Polynomials for [4,5) and
 // above have max_rel_err <= 6.61e-7, keeping final error well under 0.1 ULP.
+//
+
 LIBC_INLINE double lgamma_positive_d(double x) {
   // Coefficients for lgamma on [n, n+1), centered at n+0.5.
-  // Each row: {c0, c1, c2, c3, c4} for fputil::polyeval(t, c[0]..c[4])
+  // Each row: {c0, c1, c2, c3, c4} for Estrin evaluation
   // where t = x - (n + 0.5), n = 1..7.
   // Maximum relative errors per interval.
   static constexpr float LGAMMA_POLY[7][5] = {
@@ -76,24 +83,49 @@ LIBC_INLINE double lgamma_positive_d(double x) {
     return result;
   }
 
-  // For x in (0, 4): apply recurrence until reaching [4, 8).
-  // Using the [4,5) polynomial (max_rel_err=6.61e-7) avoids the large errors
-  // near the edges of the [2,3) polynomial (max_rel_err=9.98e-6).
-  double log_product = 0.0;
-  double xs = x;
-  while (xs < 4.0) {
-    log_product += math::log(xs);
-    xs += 1.0;
+  // For x in (0, 4): apply recurrence lgamma(x) = lgamma(x+n) -
+  // ln(x*(x+1)*...*(x+n-1)) until xs reaches [4, 8). We unroll the loop
+  // explicitly for efficiency. Using the [4,5) polynomial (max_rel_err=6.61e-7)
+  // avoids the large errors near the edges of the [2,3) polynomial
+  // (max_rel_err=9.98e-6).
+  double log_product, xs;
+
+  if (x >= 3.0) {
+    log_product = math::log(x);
+    xs = x + 1.0;
+  } else if (x >= 2.0) {
+    log_product = math::log(x * (x + 1.0));
+    xs = x + 2.0;
+  } else if (x >= 1.0) {
+    log_product = math::log(x * (x + 1.0) * (x + 2.0));
+    xs = x + 3.0;
+  } else {
+    log_product = math::log(x * (x + 1.0) * (x + 2.0) * (x + 3.0));
+    xs = x + 4.0;
   }
-  // xs is now in [4, 8); cast to float for polynomial evaluation.
+
+  // xs in [4, 8); select polynomial interval.
   float xf = static_cast<float>(xs);
   int n = static_cast<int>(xf);
   if (n >= 7)
     n = 7;
   float t = xf - (static_cast<float>(n) + 0.5f);
-  const float *c = LGAMMA_POLY[n - 1];
-  double lgamma_xs =
-      static_cast<double>(fputil::polyeval(t, c[0], c[1], c[2], c[3], c[4]));
+
+  float c0 = LGAMMA_POLY[n - 1][0];
+  float c1 = LGAMMA_POLY[n - 1][1];
+  float c2 = LGAMMA_POLY[n - 1][2];
+  float c3 = LGAMMA_POLY[n - 1][3];
+  float c4 = LGAMMA_POLY[n - 1][4];
+
+  // Estrin's scheme for p(t) = c0 + c1*t + c2*t^2 + c3*t^3 + c4*t^4:
+  //   p(t) = (c0 + c1*t) + t^2 * ((c2 + c3*t) + t^2 * c4)
+  float t2 = t * t;
+  float p01 = fputil::multiply_add(t, c1, c0);
+  float p23 = fputil::multiply_add(t, c3, c2);
+  float p234 = fputil::multiply_add(t2, c4, p23);
+  float lgamma_xs_f = fputil::multiply_add(t2, p234, p01);
+  double lgamma_xs = static_cast<double>(lgamma_xs_f);
+
   return lgamma_xs - log_product;
 }
 
@@ -101,7 +133,7 @@ LIBC_INLINE bfloat16 lgammabf16(bfloat16 x) {
   using FPBits = fputil::FPBits<bfloat16>;
   FPBits x_bits(x);
 
-  // Handle NaN
+  // Handles NaN
   if (LIBC_UNLIKELY(x_bits.is_nan())) {
     if (x_bits.is_signaling_nan()) {
       fputil::raise_except_if_required(FE_INVALID);
@@ -145,32 +177,47 @@ LIBC_INLINE bfloat16 lgammabf16(bfloat16 x) {
     // lgamma(x) = ln(pi) - ln|sin(pi*x)| - lgamma(1-x)
     constexpr double LN_PI_D = 0x1.250d048e7a1bdp+0;
     float ax = -xf;
-    float frac = ax - static_cast<float>(static_cast<int>(ax));
 
-    // Map frac to [0, 0.5] to guarantee sin is positive
+    // nearest_integer avoids truncation-toward-zero of static_cast<int>
+    float frac = fputil::abs(ax - fputil::nearest_integer(ax));
     if (frac > 0.5f)
       frac = 1.0f - frac;
 
-    // sin(pi*frac) in double via Taylor series for sin(x)/x:
-    // 1 - x^2/6 + x^4/120 - x^6/5040 + x^8/362880
+    // sin(pi*frac) via degree-4 Taylor series in double.
     constexpr double PI_D = 0x1.921fb54442d18p+1;
     double frac_d = static_cast<double>(frac);
     double x_pi_d = PI_D * frac_d;
     double x_pi2_d = x_pi_d * x_pi_d;
-    constexpr double DC1 = -0x1.5555555555555p-3;  // -1/6
-    constexpr double DC2 = 0x1.1111111111111p-7;   // 1/120
-    constexpr double DC3 = -0x1.a01a01a01a01ap-13; // -1/5040
-    constexpr double DC4 = 0x1.71de3a556c734p-19;  // 1/362880
-    double sin_pi_frac_d =
-        x_pi_d *
-        (1.0 +
-         x_pi2_d * (DC1 + x_pi2_d * (DC2 + x_pi2_d * (DC3 + x_pi2_d * DC4))));
 
-    double log_sin_d = (sin_pi_frac_d == 1.0) ? 0.0 : math::log(sin_pi_frac_d);
+    // DC[k] = (-1)^(k+1) / (2k+2)!  for k=0..3
+    constexpr double DC[4] = {
+        -0x1.5555555555555p-3,  // -1/6       = -1/3!
+        0x1.1111111111111p-7,   //  1/120      =  1/5!
+        -0x1.a01a01a01a01ap-13, // -1/5040     = -1/7!
+        0x1.71de3a556c734p-19,  //  1/362880   =  1/9!
+    };
+
+    // Estrin's scheme for q(u) = 1 + DC[0]*u + DC[1]*u^2 + DC[2]*u^3 +
+    // DC[3]*u^4 where u = x_pi2_d:
+    //   q(u) = (1 + DC[0]*u) + u^2 * ((DC[1] + DC[2]*u) + u^2 * DC[3])
+    double u2 = x_pi2_d * x_pi2_d;
+    double q01 = fputil::multiply_add(x_pi2_d, DC[0], 1.0);
+    double q12 = fputil::multiply_add(x_pi2_d, DC[2], DC[1]);
+    double q123 = fputil::multiply_add(u2, DC[3], q12);
+    double poly = fputil::multiply_add(u2, q123, q01);
+    double sin_pi_frac_d = x_pi_d * poly;
+
+    // A fast (not correctly-rounded) log suffices here: the final result is
+    // cast to bfloat16, so we only need ~8 bits of accuracy in log_sin_d.
+    double log_sin_d = (sin_pi_frac_d == 1.0)
+                           ? 0.0
+                           : math::log(static_cast<float>(sin_pi_frac_d));
+
     // Use double addition: 1.0 + double(ax) preserves tiny ax values that
     // would be lost by 1.0f + ax in float (e.g. ax=2e-5 rounds to 1.0f).
     double lgp_d = lgamma_positive_d(1.0 + static_cast<double>(ax));
     double result_d = LN_PI_D - log_sin_d - lgp_d;
+
     // Cast directly from double to bfloat16, bypassing float.
     // A double->float->bfloat16 chain can double-round: the intermediate
     // float result may land exactly on a bfloat16 tie point and round the
