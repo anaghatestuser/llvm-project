@@ -399,7 +399,9 @@ add_libc_test(
     libc.src.stdio.remove
     libc.src.stdlib.realpath
     libc.src.sys.stat.mkdirat
+    libc.src.unistd.chdir
     libc.src.unistd.close
+    libc.src.unistd.getcwd
     libc.test.UnitTest.ErrnoCheckingTest
     libc.test.UnitTest.ErrnoSetterMatcher
 )

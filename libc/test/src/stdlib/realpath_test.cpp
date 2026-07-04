@@ -26,7 +26,9 @@
 #include "src/stdio/remove.h"
 #include "src/stdlib/realpath.h"
 #include "src/sys/stat/mkdirat.h"
+#include "src/unistd/chdir.h"
 #include "src/unistd/close.h"
+#include "src/unistd/getcwd.h"
 #include "test/UnitTest/ErrnoCheckingTest.h"
 #include "test/UnitTest/ErrnoSetterMatcher.h"
 
@@ -132,8 +134,21 @@ public:
 
 class LlvmLibcRealpathTest : public LIBC_NAMESPACE::testing::ErrnoCheckingTest {
 public:
+  void SetUp() override {
+    ErrnoCheckingTest::SetUp();
+
+    LIBC_NAMESPACE::getcwd(test_cwd_, sizeof(test_cwd_));
+    ASSERT_ERRNO_SUCCESS();
+  }
+
+  void TearDown() override {
+    ASSERT_THAT(LIBC_NAMESPACE::chdir(test_cwd_), Succeeds());
+
+    ErrnoCheckingTest::TearDown();
+  }
+
   char *realpath_buffered(const char *path) {
-    return LIBC_NAMESPACE::realpath(path, buf_);
+    return LIBC_NAMESPACE::realpath(path, realpath_buf_);
   }
 
   char *realpath_buffered(const cpp::string &path) {
@@ -152,7 +167,11 @@ public:
   }
 
 private:
-  char buf_[PATH_MAX];
+  // Buffer for storing realpath results.
+  char realpath_buf_[PATH_MAX];
+
+  // Current working dir at test set up.
+  char test_cwd_[PATH_MAX];
 };
 
 TEST_F(LlvmLibcRealpathTest, ErrorsWithInvalidArgIfNullPath) {
@@ -343,4 +362,18 @@ TEST_F(LlvmLibcRealpathTest, ErrorsWithNoAccesWhenDirectoryNotSearchable) {
 
   ASSERT_STREQ(realpath_buffered(test_dir->abspath("a/b")), nullptr);
   ASSERT_ERRNO_EQ(EACCES);
+}
+
+TEST_F(LlvmLibcRealpathTest, RelativePathResolvesToCurrentWorkingDir) {
+  cpp::optional<TestDir> test_dir =
+      create_test_dir("RelativePathResolvesToCurrentWorkingDir");
+  ASSERT_TRUE(test_dir.has_value());
+
+  ASSERT_THAT(test_dir->mkdir("a"), Succeeds());
+
+  ASSERT_THAT(LIBC_NAMESPACE::chdir(test_dir->c_str()), Succeeds());
+  ASSERT_STREQ(realpath_buffered("a"), test_dir->abspath("a").c_str());
+
+  ASSERT_THAT(LIBC_NAMESPACE::chdir(test_dir->c_str()), Succeeds());
+  ASSERT_STREQ(realpath_buffered("."), test_dir->c_str());
 }
