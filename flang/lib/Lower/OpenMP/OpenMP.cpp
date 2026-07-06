@@ -5157,20 +5157,22 @@ static void genOMP(lower::AbstractConverter &converter, lower::SymMap &symTable,
 
       mlir::Value interopVarAddr = getInteropVarAddr(interopVar);
 
-      // Convert interop types to MLIR attributes.
+      // Convert interop types to MLIR attributes. A single init clause may
+      // list both `target` and `targetsync`; keep them on one op and let the
+      // LLVM-IR translation collapse them into a single runtime init call,
+      // matching Clang.
       llvm::SmallVector<mlir::Attribute> interopTypeAttrs;
       for (auto itype : interopTypes) {
-        mlir::omp::InteropType mlirType;
         switch (itype) {
         case clause::Init::InteropType::Target:
-          mlirType = mlir::omp::InteropType::target;
+          interopTypeAttrs.push_back(mlir::omp::InteropTypeAttr::get(
+              context, mlir::omp::InteropType::target));
           break;
         case clause::Init::InteropType::Targetsync:
-          mlirType = mlir::omp::InteropType::targetsync;
+          interopTypeAttrs.push_back(mlir::omp::InteropTypeAttr::get(
+              context, mlir::omp::InteropType::targetsync));
           break;
         }
-        interopTypeAttrs.push_back(
-            mlir::omp::InteropTypeAttr::get(context, mlirType));
       }
       auto interopTypesAttr = mlir::ArrayAttr::get(context, interopTypeAttrs);
 
@@ -5210,6 +5212,9 @@ static void genOMP(lower::AbstractConverter &converter, lower::SymMap &symTable,
           preferTypeAttr = firOpBuilder.getI64ArrayAttr(prefValues);
       }
 
+      // Emit a single InteropInitOp carrying all interop-types from this init
+      // clause. The translation to LLVM IR collapses them into one runtime
+      // call, matching Clang (one init clause -> one __tgt_interop_init).
       mlir::omp::InteropInitOp::create(
           firOpBuilder, loc, interopVarAddr, interopTypesAttr, preferTypeAttr,
           deviceValue,

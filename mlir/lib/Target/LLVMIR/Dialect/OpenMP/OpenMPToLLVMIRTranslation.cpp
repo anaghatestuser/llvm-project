@@ -3732,21 +3732,27 @@ convertOmpInteropInitOp(omp::InteropInitOp initOp, llvm::IRBuilderBase &builder,
   llvm::Value *depArray = llvm::ConstantPointerNull::get(builder.getPtrTy());
   bool hasNowait = initOp.getNowait();
 
-  // Emit one call per interop type. The runtime expects a single type per call.
-  for (auto typeAttr : initOp.getInteropTypes()) {
-    auto interopTypeEnum = cast<omp::InteropTypeAttr>(typeAttr).getValue();
-    llvm::omp::OMPInteropType interopType;
-    switch (interopTypeEnum) {
+  // A single `init` clause may list both `target` and `targetsync`, but the
+  // runtime init call takes a single interop-type. Collapse the set to one
+  // value, matching Clang: if `target` is present use Target, otherwise
+  // TargetSync. The offload runtime object model supports only one type per
+  // object; representing both would require a runtime change.
+  bool hasTarget = false, hasTargetSync = false;
+  for (mlir::Attribute typeAttr : initOp.getInteropTypes()) {
+    switch (cast<omp::InteropTypeAttr>(typeAttr).getValue()) {
     case omp::InteropType::target:
-      interopType = llvm::omp::OMPInteropType::Target;
+      hasTarget = true;
       break;
     case omp::InteropType::targetsync:
-      interopType = llvm::omp::OMPInteropType::TargetSync;
+      hasTargetSync = true;
       break;
     }
-    ompBuilder->createOMPInteropInit(builder, interopVar, interopType, device,
-                                     numDeps, depArray, hasNowait);
   }
+  llvm::omp::OMPInteropType interopType =
+      (!hasTarget && hasTargetSync) ? llvm::omp::OMPInteropType::TargetSync
+                                    : llvm::omp::OMPInteropType::Target;
+  ompBuilder->createOMPInteropInit(builder, interopVar, interopType, device,
+                                   numDeps, depArray, hasNowait);
   return success();
 }
 
