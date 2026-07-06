@@ -1399,7 +1399,7 @@ define i32 @test_fptoui_ppc_i32_ppc_fp128(ppc_fp128 %first) #0 {
 ; PC64-NEXT:    ld 0, 16(1)
 ; PC64-NEXT:    lwz 12, 8(1)
 ; PC64-NEXT:    mtlr 0
-; PC64-NEXT:    mtcrf 32, 12 # cr2
+; PC64-NEXT:    mtcr 12
 ; PC64-NEXT:    blr
 entry:
   %fpext = call i32 @llvm.experimental.constrained.fptoui.i32.ppcf128(

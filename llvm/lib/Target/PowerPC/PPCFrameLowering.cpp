@@ -1558,6 +1558,7 @@ void PPCFrameLowering::emitEpilogue(MachineFunction &MF,
 
   // Get processor type.
   bool isPPC64 = Subtarget.isPPC64();
+  bool isELFv2ABI = Subtarget.isELFv2ABI();
 
   // Check if the link register (LR) has been saved.
   PPCFunctionInfo *FI = MF.getInfo<PPCFunctionInfo>();
@@ -1592,8 +1593,9 @@ void PPCFrameLowering::emitEpilogue(MachineFunction &MF,
                                                 : PPC::ADD4 );
   const MCInstrDesc& LoadWordInst = TII.get( isPPC64 ? PPC::LWZ8
                                                      : PPC::LWZ);
-  const MCInstrDesc& MoveToCRInst = TII.get( isPPC64 ? PPC::MTOCRF8
-                                                     : PPC::MTOCRF);
+  const MCInstrDesc &MoveToCRInst = TII.get(isPPC64 ? PPC::MTCRF8 : PPC::MTCRF);
+  const MCInstrDesc &MoveToSingleCRInst =
+      TII.get(isPPC64 ? PPC::MTOCRF8 : PPC::MTOCRF);
   const MCInstrDesc &HashChk =
       TII.get(isPPC64 ? (HasPrivileged ? PPC::HASHCHKP8 : PPC::HASHCHK8)
                       : (HasPrivileged ? PPC::HASHCHKP : PPC::HASHCHK));
@@ -1769,24 +1771,18 @@ void PPCFrameLowering::emitEpilogue(MachineFunction &MF,
   }
   assert(RBReg != ScratchReg && "Should have avoided ScratchReg");
 
-  // Lambda to build MTCRF/MTOCRF instruction for restoring CR fields
-  auto BuildMoveToCR = [&](MachineBasicBlock::iterator InsertPt,
-                           Register SrcReg) {
-    if (MustSaveCRs.size() == 1) {
-      // Use MTOCRF for single CR field
-      BuildMI(MBB, InsertPt, dl, MoveToCRInst, MustSaveCRs[0])
-          .addReg(SrcReg, getKillRegState(true));
+  auto BuildMoveToCR = [&]() {
+    if (isELFv2ABI && MustSaveCRs.size() == 1) {
+      // In the ELFv2 ABI, we are not required to restore all CR fields.
+      // If only one CR field was clobbered, use mtocrf to selectively
+      // restore just that field.
+      assert(isPPC64 && "V2 ABI is 64-bit only.");
+      BuildMI(MBB, MBBI, dl, MoveToSingleCRInst, MustSaveCRs[0])
+          .addReg(TempReg, getKillRegState(true));
     } else {
-      // Build CR mask for MTCRF - more efficient than multiple MTOCRF
-      unsigned CRMask = 0;
-      for (unsigned CRField : MustSaveCRs) {
-        unsigned CRNum = CRField - PPC::CR0;
-        CRMask |= (0x80 >> CRNum);
-      }
-      // Use single MTCRF to restore multi CR fields at once
-      BuildMI(MBB, InsertPt, dl, TII.get(isPPC64 ? PPC::MTCRF8 : PPC::MTCRF))
-          .addImm(CRMask)
-          .addReg(SrcReg, getKillRegState(true));
+      BuildMI(MBB, MBBI, dl, MoveToCRInst)
+          .addImm(255)
+          .addReg(TempReg, getKillRegState(true));
     }
   };
 
@@ -1803,7 +1799,7 @@ void PPCFrameLowering::emitEpilogue(MachineFunction &MF,
     BuildMI(MBB, MBBI, dl, LoadWordInst, TempReg)
       .addImm(CRSaveOffset)
       .addReg(SPReg);
-    BuildMoveToCR(MBBI, TempReg);
+    BuildMoveToCR();
   }
 
   // Delay restoring of the LR if ScratchReg is needed. This is ok, since
@@ -1877,7 +1873,7 @@ void PPCFrameLowering::emitEpilogue(MachineFunction &MF,
 
   if (MustSaveCR &&
       !(SingleScratchReg && MustSaveLR))
-    BuildMoveToCR(MBBI, TempReg);
+    BuildMoveToCR();
 
   if (MustSaveLR) {
     // If ROP protection is required, an extra instruction is added to compute a
@@ -2549,9 +2545,7 @@ bool PPCFrameLowering::spillCalleeSavedRegisters(
   return true;
 }
 
-static void restoreCRs(bool is31, bool CR2Spilled, bool CR3Spilled,
-                       bool CR4Spilled, MachineBasicBlock &MBB,
-                       MachineBasicBlock::iterator MI,
+static void restoreCRs(MachineBasicBlock &MBB, MachineBasicBlock::iterator MI,
                        ArrayRef<CalleeSavedInfo> CSI, unsigned CSIIndex) {
 
   MachineFunction *MF = MBB.getParent();
@@ -2563,28 +2557,9 @@ static void restoreCRs(bool is31, bool CR2Spilled, bool CR3Spilled,
   MBB.insert(MI,
              addFrameReference(BuildMI(*MF, DL, TII.get(PPC::LWZ), MoveReg),
                                CSI[CSIIndex].getFrameIdx()));
-  // Count how many CR fields need restoring
-  unsigned NumCRs =
-      (CR2Spilled ? 1 : 0) + (CR3Spilled ? 1 : 0) + (CR4Spilled ? 1 : 0);
-
-  if (NumCRs == 1) {
-    // Use MTOCRF for single field
-    unsigned CRReg = CR2Spilled ? PPC::CR2 : (CR3Spilled ? PPC::CR3 : PPC::CR4);
-    MBB.insert(MI, BuildMI(*MF, DL, TII.get(PPC::MTOCRF), CRReg)
-                       .addReg(MoveReg, getKillRegState(true)));
-  } else if (NumCRs > 1) {
-    // Use MTCRF for multiple fields (1 instruction vs N)
-    unsigned CRMask = 0;
-    if (CR2Spilled)
-      CRMask |= 0x20;
-    if (CR3Spilled)
-      CRMask |= 0x10;
-    if (CR4Spilled)
-      CRMask |= 0x08;
-    MBB.insert(MI, BuildMI(*MF, DL, TII.get(PPC::MTCRF))
-                       .addImm(CRMask)
-                       .addReg(MoveReg, getKillRegState(true)));
-  }
+  MBB.insert(MI, BuildMI(*MF, DL, TII.get(PPC::MTCRF))
+                     .addImm(255)
+                     .addReg(MoveReg, getKillRegState(true)));
 }
 
 MachineBasicBlock::iterator PPCFrameLowering::
@@ -2637,9 +2612,7 @@ bool PPCFrameLowering::restoreCalleeSavedRegisters(
   const PPCInstrInfo &TII = *Subtarget.getInstrInfo();
   PPCFunctionInfo *FI = MF->getInfo<PPCFunctionInfo>();
   bool MustSaveTOC = FI->mustSaveTOC();
-  bool CR2Spilled = false;
-  bool CR3Spilled = false;
-  bool CR4Spilled = false;
+  bool CRSpilled = false;
   unsigned CSIIndex = 0;
   BitVector Restored(TRI->getNumRegs());
 
@@ -2662,26 +2635,19 @@ bool PPCFrameLowering::restoreCalleeSavedRegisters(
     if (isCalleeSavedCR(Reg) && !Subtarget.is32BitELFABI())
       continue;
 
-    if (Reg == PPC::CR2) {
-      CR2Spilled = true;
+    if (isCalleeSavedCR(Reg)) {
+      CRSpilled = true;
       // The spill slot is associated only with CR2, which is the
-      // first nonvolatile spilled.  Save it here.
-      CSIIndex = i;
-      continue;
-    } else if (Reg == PPC::CR3) {
-      CR3Spilled = true;
-      continue;
-    } else if (Reg == PPC::CR4) {
-      CR4Spilled = true;
+      // first nonvolatile CR spilled.  Record its CSI index here.
+      if (Reg == PPC::CR2)
+        CSIIndex = i;
       continue;
     } else {
       // On 32-bit ELF when we first encounter a non-CR register after seeing at
       // least one CR register, restore all spilled CRs together.
-      if (CR2Spilled || CR3Spilled || CR4Spilled) {
-        bool is31 = needsFP(*MF);
-        restoreCRs(is31, CR2Spilled, CR3Spilled, CR4Spilled, MBB, I, CSI,
-                   CSIIndex);
-        CR2Spilled = CR3Spilled = CR4Spilled = false;
+      if (CRSpilled) {
+        restoreCRs(MBB, I, CSI, CSIIndex);
+        CRSpilled = false;
       }
 
       if (CSI[i].isSpilledToReg()) {
@@ -2736,12 +2702,10 @@ bool PPCFrameLowering::restoreCalleeSavedRegisters(
     }
   }
 
-  // If we haven't yet spilled the CRs, do so now.
-  if (CR2Spilled || CR3Spilled || CR4Spilled) {
-    assert(Subtarget.is32BitELFABI() &&
-           "Only set CR[2|3|4]Spilled on 32-bit SVR4.");
-    bool is31 = needsFP(*MF);
-    restoreCRs(is31, CR2Spilled, CR3Spilled, CR4Spilled, MBB, I, CSI, CSIIndex);
+  // If we haven't yet restored the CRs, do so now.
+  if (CRSpilled) {
+    assert(Subtarget.is32BitELFABI() && "Only set CRSpilled on 32-bit SVR4.");
+    restoreCRs(MBB, I, CSI, CSIIndex);
   }
 
   return true;

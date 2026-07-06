@@ -1,14 +1,14 @@
 ; RUN: llc -mtriple=powerpc64le-unknown-linux-gnu --verify-machineinstrs \
 ; RUN: -stop-after=prologepilog < %s | FileCheck \
-; RUN: --check-prefixes=CHECK,CHECK64,ELFV2 %s
+; RUN: --check-prefixes=CHECK,CHECK64,CHECK64-ELFV2,ELFV2 %s
 
 ; RUN: llc -mtriple=powerpc64-unknown-aix-xcoff -mcpu=pwr4 \
 ; RUN: --verify-machineinstrs --mattr=-altivec -stop-after=prologepilog < %s | \
-; RUN: FileCheck --check-prefixes=CHECK,CHECK64,V1ANDAIX  %s
+; RUN: FileCheck --check-prefixes=CHECK,CHECK64,CHECK64-NO-ELFV2,V1ANDAIX  %s
 
 ; RUN: llc -mtriple=powerpc64-unknown-linux-gnu -mcpu=pwr7 --verify-machineinstrs \
 ; RUN: -stop-after=prologepilog < %s | FileCheck \
-; RUN: --check-prefixes=CHECK,CHECK64,V1ANDAIX %s
+; RUN: --check-prefixes=CHECK,CHECK64,CHECK64-NO-ELFV2,V1ANDAIX %s
 
 ; RUN: llc -mtriple=powerpc-unknown-aix-xcoff -mcpu=pwr4 \
 ; RUN: --verify-machineinstrs --mattr=-altivec -stop-after=prologepilog < %s | \
@@ -106,7 +106,8 @@ declare signext i32 @do_something(ptr)
 ; CHECK64-DAG:   $x0 = LD 16, $x1
 ; CHECK64-DAG:   $x12 = LWZ8 8, $x1
 ; CHECK64-DAG:   $x31 = LD -8, $x1
-; CHECK64:       $cr2 = MTOCRF8 killed $x12
+; CHECK64-ELFV2:   $cr2 = MTOCRF8 killed $x12 
+; CHECK64-NO-ELFV2:   MTCRF8 255, killed $x12 
 ; CHECK64-NEXT:  MTLR8 $x0, implicit-def $lr8
 ; CHECK64-NEXT:  BLR8 implicit $lr8, implicit $rm, implicit $x3
 
@@ -132,6 +133,6 @@ declare signext i32 @do_something(ptr)
 ; CHECK32-DAG:   $r0 = LWZ 8, $r1
 ; CHECK32-DAG:   $r12 = LWZ 4, $r1
 ; CHECK32-DAG:   $r31 = LWZ -4, $r1
-; CHECK32:       $cr2 = MTOCRF killed $r12
+; CHECK32:       MTCRF 255, killed $r12
 ; CHECK32-NEXT:  MTLR $r0, implicit-def $lr
 ; CHECK32-NEXT:  BLR implicit $lr, implicit $rm, implicit $r3

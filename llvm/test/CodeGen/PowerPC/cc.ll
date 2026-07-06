@@ -29,7 +29,7 @@ end:
 ; CHECK: mtocrf 128, [[REG3]]
 
 ; CHECK: lwz [[REG4:[0-9]+]], 8(1)
-; CHECK-DAG: mtcrf 56, [[REG4]]
+; CHECK-DAG: mtcr [[REG4]]
 ; CHECK: blr
 }
 
@@ -60,7 +60,7 @@ end:
 ; CHECK: mtocrf 128, [[REG3]]
 
 ; CHECK: lwz [[REG4:[0-9]+]], 8(1)
-; CHECK-DAG: mtcrf 56, [[REG4]]
+; CHECK-DAG: mtcr [[REG4]]
 ; CHECK: blr
 }
 
