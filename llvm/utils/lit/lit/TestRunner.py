@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import enum
+import io
 import os
 import pathlib
 import re
@@ -11,17 +12,23 @@ import sys
 import tempfile
 import threading
 import traceback
+from typing import IO, BinaryIO, Callable, List, TextIO, Union
 
 import lit.InprocBuiltins as InprocBuiltins
 import lit.ShUtil as ShUtil
 import lit.Test as Test
 import lit.util
+import lit.builtin_commands.cat as builtin_cat
+import lit.builtin_commands.diff as builtin_diff
 from lit.BooleanExpression import BooleanExpression
 from lit.ShCommands import Command
 from lit.ShellEnvironment import (
+    ByteWriter,
     InternalShellError,
     ShellCommandResult,
     ShellEnvironment,
+    as_binary_reader,
+    binary_fd,
     expand_glob,
     expand_glob_expressions,
     kAvoidDevNull,
@@ -212,6 +219,150 @@ def _expandLateSubstitutions(cmd, arguments, cwd, normalize_slashes=False):
     return arguments
 
 
+class PipeStageIO:
+    """Where an InProcessPipe stage's output/error streams go, and its cwd.
+
+    Built once per stage by the four helpers below, then handed to
+    InProcessPipe.__init__ as a single argument instead of five separate
+    positional parameters.
+    """
+
+    # TODO: Replace __slots__ with @dataclass(slots=True)
+    # once the minimum Python version is bumped to 3.10
+    # https://github.com/llvm/llvm-project/issues/200531
+    __slots__ = (
+        "out_sink",
+        "redirect_out",
+        "capture_out",
+        "err_sink",
+        "cwd",
+        "merge_err",
+    )
+
+    def __init__(
+        self,
+        out_sink: IO[bytes] | None,
+        redirect_out: ByteWriter | None,
+        capture_out: bool,
+        err_sink: ByteWriter | None,
+        cwd: str,
+        merge_err: bool = False,
+    ) -> None:
+        self.out_sink = out_sink
+        self.redirect_out = redirect_out
+        self.capture_out = capture_out
+        self.err_sink = err_sink
+        self.cwd = cwd
+        self.merge_err = merge_err
+
+
+# A builtin's run(argv, stdin, stdout, stderr, cwd) entry point, e.g.
+# builtin_cat.run or builtin_diff.run. stdout/stderr accept anything with a
+# byte-oriented write() method: a real BytesIO or the duck-typed ByteWriter.
+RunFn = Callable[
+    [
+        List[str],
+        BinaryIO,
+        Union[IO[bytes], ByteWriter, None],
+        Union[IO[bytes], ByteWriter, None],
+        str,
+    ],
+    int,
+]
+
+
+class InProcessPipe:
+    """Popen-compatible shim that runs lit's two I/O-heavy builtins, cat and
+    diff, in-process. Other in-process builtins (cd, ulimit, umask, ...) don't
+    touch files, so they were never affected by the spawn cost this closes.
+    Anything else on a RUN line (printf, clang, ...) isn't a lit builtin at
+    all, so it still spawns a real subprocess exactly as before.
+
+    Runs run_fn synchronously in the constructor and exposes the same
+    communicate()/wait()/poll()/stdout/stderr surface a finished Popen would,
+    so the rest of _executeShCmd's result loop and pipeline composition work
+    unchanged.
+    """
+
+    # TODO: Replace __slots__ with @dataclass(slots=True)
+    # once the minimum Python version is bumped to 3.10
+    # https://github.com/llvm/llvm-project/issues/200531
+    __slots__ = ("returncode", "stdout", "stderr", "_out", "_err")
+
+    def __init__(
+        self,
+        run_fn: RunFn,
+        args: List[str],
+        stdin: None | int | io.TextIOBase | BinaryIO,
+        stage_io: PipeStageIO,
+    ) -> None:
+        in_stream = as_binary_reader(stdin)
+        out_buf = io.BytesIO() if stage_io.capture_out else None
+        out_target = (
+            out_buf
+            if stage_io.capture_out
+            else (stage_io.redirect_out or stage_io.out_sink)
+        )
+        if stage_io.merge_err:
+            err_target, err_buf = out_target, None
+        elif stage_io.err_sink is not None:
+            err_target, err_buf = stage_io.err_sink, None
+        else:
+            err_buf = io.BytesIO()
+            err_target = err_buf
+
+        self.returncode = run_fn(args, in_stream, out_target, err_target, stage_io.cwd)
+
+        self._out = out_buf.getvalue() if out_buf is not None else b""
+        self._err = err_buf.getvalue() if err_buf is not None else b""
+        self.stdout = io.BytesIO(self._out) if stage_io.capture_out else None
+        self.stderr = io.BytesIO(self._err)
+
+    def communicate(self) -> tuple[bytes, bytes]:
+        return (self._out, self._err)
+
+    def wait(self) -> int:
+        return self.returncode
+
+    def poll(self) -> int:
+        return self.returncode
+
+    def kill(self) -> None:
+        pass
+
+    def terminate(self) -> None:
+        pass
+
+
+def _resolve_redirect_out(stdout: int | TextIO) -> ByteWriter | None:
+    """binary_fd(...) for a '>'/'>>' target, else None (PIPE/STDOUT)."""
+    if isinstance(stdout, int):
+        return None
+    return binary_fd(stdout)
+
+
+def _should_capture(is_last: bool, stdout: int | TextIO) -> bool:
+    """True only for the last stage on a PIPE (the only stage that reports
+    output back to the caller instead of a temp file/redirect)."""
+    return is_last and stdout == subprocess.PIPE
+
+
+def _make_out_sink(stdout: int | TextIO, is_last: bool) -> IO[bytes] | None:
+    """A non-last stage feeding a pipe gets a SpooledTemporaryFile: stays
+    in-memory unless size or a downstream .fileno() forces it to disk."""
+    if stdout == subprocess.PIPE and not is_last:
+        return tempfile.SpooledTemporaryFile(max_size=1 << 20)
+    return None
+
+
+def _resolve_err_sink(stderr: int | TextIO, merge_err: bool) -> ByteWriter | None:
+    """binary_fd(...) for a '2>file' target; None if 2>&1 (merge_err) or
+    stderr is a PIPE/STDOUT sentinel (captured into the result instead)."""
+    if merge_err or isinstance(stderr, int):
+        return None
+    return binary_fd(stderr)
+
+
 def _executeShCmd(cmd, shenv, results, timeoutHelper):
     if timeoutHelper.timeoutReached():
         # Prevent further recursion if the timeout has been hit
@@ -267,6 +418,11 @@ def _executeShCmd(cmd, shenv, results, timeoutHelper):
         "ulimit": InprocBuiltins.executeBuiltinUlimit,
         "umask": InprocBuiltins.executeBuiltinUmask,
         ":": InprocBuiltins.executeBuiltinColon,
+    }
+    pipeline_builtins = {
+        # cat/diff run in-process via these run() cores, wrapped in InProcessPipe.
+        "cat": builtin_cat.run,
+        "diff": builtin_diff.run,
     }
     # To avoid deadlock, we use a single stderr stream for piped
     # output. This is null until we have seen some output using
@@ -362,12 +518,15 @@ def _executeShCmd(cmd, shenv, results, timeoutHelper):
             results.append(result)
             return result.exitCode
 
-        # Resolve any out-of-process builtin command before adding back 'not'
-        # commands.
-        if args[0] in builtin_commands:
+        builtin_fn = pipeline_builtins.get(args[0])
+        # Fall back to spawning the script only where in-process can't cope:
+        # a per-command 'env' or 'not --crash'.
+        use_inproc = builtin_fn is not None and not not_crash and cmd_shenv is shenv
+        if not use_inproc and args[0] in builtin_commands:
             args.insert(0, sys.executable)
             cmd_shenv.env["PYTHONPATH"] = os.path.dirname(os.path.abspath(__file__))
             args[1] = os.path.join(builtin_commands_dir, args[1] + ".py")
+
 
         # We had to search through the 'not' commands to find all the 'env'
         # commands and any other in-process builtin command.  We don't want to
@@ -395,6 +554,34 @@ def _executeShCmd(cmd, shenv, results, timeoutHelper):
             j, default_stdin, cmd_shenv, opened_files
         )
 
+        if use_inproc:
+            if kAvoidDevNull:
+                for arg_idx, arg in enumerate(args):
+                    if isinstance(arg, str) and kDevNull in arg:
+                        devnull = tempfile.NamedTemporaryFile(delete=False)
+                        devnull.close()
+                        named_temp_files.append(devnull.name)
+                        args[arg_idx] = arg.replace(kDevNull, devnull.name)
+            args = expand_glob_expressions(args, cmd_shenv.cwd)
+            is_last = j is cmd.commands[-1]
+            merge_err = stderr == subprocess.STDOUT
+            stage_io = PipeStageIO(
+                out_sink=_make_out_sink(stdout, is_last),
+                redirect_out=_resolve_redirect_out(stdout),
+                capture_out=_should_capture(is_last, stdout),
+                err_sink=_resolve_err_sink(stderr, merge_err),
+                cwd=cmd_shenv.cwd,
+                merge_err=merge_err,
+            )
+            procs.append(InProcessPipe(builtin_fn, args, stdin, stage_io))
+            proc_not_counts.append(not_count)
+            proc_not_fail_if_crash.append(False)
+            if stage_io.out_sink is not None:
+                stage_io.out_sink.seek(0)
+                default_stdin = stage_io.out_sink
+            else:
+                default_stdin = subprocess.PIPE
+            continue
         # If stderr wants to come from stdout, but stdout isn't a pipe, then put
         # stderr on a pipe and treat it as stdout.
         if stderr == subprocess.STDOUT and stdout != subprocess.PIPE:
