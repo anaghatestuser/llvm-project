@@ -253,47 +253,57 @@ multiclass MadFmaMixFP32Pats<SDPatternOperator fma_like,
     (f32 (fma_like (f32 (VOP3PMadMixModsExtPat VT:$src0, i32:$src0_mods)),
                    (f32 (VOP3PMadMixModsPat VT:$src1, i32:$src1_mods)),
                    (f32 (VOP3PMadMixModsPat VT:$src2, i32:$src2_mods)))),
-    (mix_inst $src0_mods, $src0, $src1_mods, $src1, $src2_mods, $src2,
+    (mix_inst $src0_mods, (VT (COPY_TO_REGCLASS $src0, VGPR_32)),
+              $src1_mods, (VT (COPY_TO_REGCLASS $src1, VGPR_32)),
+              $src2_mods, (VT (COPY_TO_REGCLASS $src2, VGPR_32)),
               DSTCLAMP.NONE)>;
   def : GCNPat <
     (f32 (fma_like (f32 (VOP3PMadMixModsPat VT:$src0, i32:$src0_mods)),
                    (f32 (VOP3PMadMixModsExtPat VT:$src1, i32:$src1_mods)),
                    (f32 (VOP3PMadMixModsPat f32:$src2, i32:$src2_mods)))),
-    (mix_inst $src0_mods, $src0, $src1_mods, $src1, $src2_mods, $src2,
+    (mix_inst $src0_mods, (VT (COPY_TO_REGCLASS $src0, VGPR_32)),
+              $src1_mods, (VT (COPY_TO_REGCLASS $src1, VGPR_32)),
+              $src2_mods, $src2,
               DSTCLAMP.NONE)>;
   def : GCNPat <
     (f32 (fma_like (f32 (VOP3PMadMixModsPat VT:$src0, i32:$src0_mods)),
                    (f32 (VOP3PMadMixModsPat f32:$src1, i32:$src1_mods)),
                    (f32 (VOP3PMadMixModsExtPat VT:$src2, i32:$src2_mods)))),
-    (mix_inst $src0_mods, $src0, $src1_mods, $src1, $src2_mods, $src2,
+    (mix_inst $src0_mods, (VT (COPY_TO_REGCLASS $src0, VGPR_32)),
+              $src1_mods, $src1,
+              $src2_mods, (VT (COPY_TO_REGCLASS $src2, VGPR_32)),
               DSTCLAMP.NONE)>;
 
   // (fadd x, y) -> (fma x, 1.0, y)
   def : GCNPat <
     (f32 (fadd (f32 (VOP3PMadMixModsExtPat VT:$src0, i32:$src0_mods)),
                (f32 (VOP3PMadMixModsPat  f32:$src1, i32:$src1_mods)))),
-    (mix_inst $src0_mods, $src0, (i32 ImmMods), (i32 OneImm), $src1_mods, $src1,
+    (mix_inst $src0_mods, (VT (COPY_TO_REGCLASS $src0, VGPR_32)),
+              (i32 ImmMods), (i32 OneImm), $src1_mods, $src1,
               DSTCLAMP.NONE)>;
 
   // (fmul x, y) -> (fma x, y, -0.0)
   def : GCNPat <
     (f32 (fmul (f32 (VOP3PMadMixModsExtPat VT:$src0, i32:$src0_mods)),
                (f32 (VOP3PMadMixModsPat f32:$src1, i32:$src1_mods)))),
-    (mix_inst $src0_mods, $src0, $src1_mods, $src1, (i32 SRCMODS.NEG), (i32 0),
+    (mix_inst $src0_mods, (VT (COPY_TO_REGCLASS $src0, VGPR_32)),
+              $src1_mods, $src1, (i32 SRCMODS.NEG), (i32 0),
               DSTCLAMP.NONE)>;
 
   // (fsub x, y) -> (fma y, -1.0, x)
   def : GCNPat <
     (f32 (fsub (f32 (VOP3PMadMixModsExtPat VT:$src0, i32:$src0_mods)),
                (f32 (VOP3PMadMixModsPat f32:$src1, i32:$src1_mods)))),
-    (mix_inst $src1_mods, $src1, (i32 ImmMods), (i32 NegOneImm), $src0_mods, $src0,
+    (mix_inst $src1_mods, $src1, (i32 ImmMods), (i32 NegOneImm),
+              $src0_mods, (VT (COPY_TO_REGCLASS $src0, VGPR_32)),
               DSTCLAMP.NONE)>;
 
   // (fsub x, y) -> (fma y, -1.0, x)
   def : GCNPat <
     (f32 (fsub (f32 (VOP3PMadMixModsPat f32:$src0, i32:$src0_mods)),
                (f32 (VOP3PMadMixModsExtPat VT:$src1, i32:$src1_mods)))),
-    (mix_inst $src1_mods, $src1, (i32 ImmMods), (i32 NegOneImm), $src0_mods, $src0,
+    (mix_inst $src1_mods, (VT (COPY_TO_REGCLASS $src1, VGPR_32)),
+              (i32 ImmMods), (i32 NegOneImm), $src0_mods, $src0,
               DSTCLAMP.NONE)>;
 }
 
@@ -399,9 +409,9 @@ multiclass MadFmaMixFP16Pats_t16<SDPatternOperator fma_like,
     (VT (fpround (fma_like (f32 (VOP3PMadMixModsPat VT:$src0, i32:$src0_modifiers)),
                            (f32 (VOP3PMadMixModsPat VT:$src1, i32:$src1_modifiers)),
                            (f32 (VOP3PMadMixModsPat VT:$src2, i32:$src2_modifiers))))),
-    (mix_inst_16 $src0_modifiers, $src0,
-                 $src1_modifiers, $src1,
-                 $src2_modifiers, $src2,
+    (mix_inst_16 $src0_modifiers, (VT (COPY_TO_REGCLASS $src0, VGPR_32)),
+                 $src1_modifiers, (VT (COPY_TO_REGCLASS $src1, VGPR_32)),
+                 $src2_modifiers, (VT (COPY_TO_REGCLASS $src2, VGPR_32)),
                  DSTCLAMP.NONE)
   >;
 
@@ -410,9 +420,9 @@ multiclass MadFmaMixFP16Pats_t16<SDPatternOperator fma_like,
     (AMDGPUclamp (VT (fpround (fma_like (f32 (VOP3PMadMixModsPat VT:$src0, i32:$src0_modifiers)),
                                         (f32 (VOP3PMadMixModsPat VT:$src1, i32:$src1_modifiers)),
                                         (f32 (VOP3PMadMixModsPat VT:$src2, i32:$src2_modifiers)))))),
-    (mix_inst_16 $src0_modifiers, $src0,
-                 $src1_modifiers, $src1,
-                 $src2_modifiers, $src2,
+    (mix_inst_16 $src0_modifiers, (VT (COPY_TO_REGCLASS $src0, VGPR_32)),
+                 $src1_modifiers, (VT (COPY_TO_REGCLASS $src1, VGPR_32)),
+                 $src2_modifiers, (VT (COPY_TO_REGCLASS $src2, VGPR_32)),
                  DSTCLAMP.ENABLE)
   >;
 
@@ -424,14 +434,15 @@ multiclass MadFmaMixFP16Pats_t16<SDPatternOperator fma_like,
       (VT (fpround (fma_like (f32 (VOP3PMadMixModsPat VT:$hi_src0, i32:$hi_src0_modifiers)),
                         (f32 (VOP3PMadMixModsPat VT:$hi_src1, i32:$hi_src1_modifiers)),
                         (f32 (VOP3PMadMixModsPat VT:$hi_src2, i32:$hi_src2_modifiers))))))),
-    (vecVT (REG_SEQUENCE VGPR_32, (mix_inst_16 $lo_src0_modifiers, $lo_src0,
-                                        $lo_src1_modifiers, $lo_src1,
-                                        $lo_src2_modifiers, $lo_src2,
-                                        DSTCLAMP.ENABLE), lo16,
-                           (mix_inst_16 $hi_src0_modifiers, $hi_src0,
-                                        $hi_src1_modifiers, $hi_src1,
-                                        $hi_src2_modifiers, $hi_src2,
-                                        DSTCLAMP.ENABLE), hi16))
+    (vecVT (REG_SEQUENCE VGPR_32,
+                         (mix_inst_16 $lo_src0_modifiers, (VT (COPY_TO_REGCLASS $lo_src0, VGPR_32)),
+                                      $lo_src1_modifiers, (VT (COPY_TO_REGCLASS $lo_src1, VGPR_32)),
+                                      $lo_src2_modifiers, (VT (COPY_TO_REGCLASS $lo_src2, VGPR_32)),
+                                      DSTCLAMP.ENABLE), lo16,
+                         (mix_inst_16 $hi_src0_modifiers, (VT (COPY_TO_REGCLASS $hi_src0, VGPR_32)),
+                                      $hi_src1_modifiers, (VT (COPY_TO_REGCLASS $hi_src1, VGPR_32)),
+                                      $hi_src2_modifiers, (VT (COPY_TO_REGCLASS $hi_src2, VGPR_32)),
+                                      DSTCLAMP.ENABLE), hi16))
   >;
 }
 
