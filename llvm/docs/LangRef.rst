@@ -8385,17 +8385,16 @@ this is only performed if the entire loop cannot be vectorized due to unsafe
 memory dependencies.  The transformation will attempt to isolate the unsafe
 dependencies into their own loop.
 
-This metadata can be used to selectively enable or disable
-distribution of the loop.  Each node has a single operand
-containing the name string:
+This metadata can be used to selectively enable or disable distribution of the
+loop.  Each node has a single operand containing the name string:
 
 .. code-block:: llvm
 
    !0 = !{!"llvm.loop.distribute.enable"}
    !1 = !{!"llvm.loop.distribute.disable"}
 
-This metadata should be used in conjunction with ``llvm.loop``
-loop identification metadata.
+This metadata should be used in conjunction with ``llvm.loop`` loop
+identification metadata.
 
 '``llvm.loop.distribute.followup_coincident``' Metadata
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
