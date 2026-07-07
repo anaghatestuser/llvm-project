@@ -22,7 +22,7 @@ declare signext i32 @do_something(i32 signext)
 
 ; 64BIT-LABEL: .killOne:
 
-; 64BIT:       mfcr 12
+; 64BIT:       mfocrf 12, 8
 ; 64BIT-NEXT:  stw 12, 8(1)
 ; 64BIT-NEXT:  mflr 0
 ; 64BIT-NEXT:  stdu 1, -112(1)
@@ -35,12 +35,12 @@ declare signext i32 @do_something(i32 signext)
 ; 64BIT-NEXT:  ld 0, 16(1)
 ; 64BIT-NEXT:  lwz 12, 8(1)
 ; 64BIT-NEXT:  mtlr 0
-; 64BIT-NEXT:  mtcr 12
+; 64BIT-NEXT:  mtocrf 8, 12
 ; 64BIT:       blr
 
 ; 32BIT-LABEL: .killOne:
 
-; 32BIT:       mfcr 12
+; 32BIT:       mfocrf 12, 8
 ; 32BIT-NEXT:  stw 12, 4(1)
 ; 32BIT-NEXT:  mflr 0
 ; 32BIT-NEXT:  stwu 1, -64(1)
@@ -53,7 +53,7 @@ declare signext i32 @do_something(i32 signext)
 ; 32BIT-NEXT:  lwz 0, 8(1)
 ; 32BIT-NEXT:  lwz 12, 4(1)
 ; 32BIT-NEXT:  mtlr 0
-; 32BIT-NEXT:  mtcr 12
+; 32BIT-NEXT:  mtocrf 8, 12
 ; 32BIT:       blr
 
 

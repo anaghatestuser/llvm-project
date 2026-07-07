@@ -8,7 +8,7 @@ target triple = "powerpc64-unknown-linux-gnu"
 define void @jbd2_journal_commit_transaction(ptr %journal, i64 %inp1, i32 %inp2,
 ; CHECK-LABEL: jbd2_journal_commit_transaction:
 ; CHECK:       # %bb.0: # %entry
-; CHECK-NEXT:    mfcr 12
+; CHECK-NEXT:    mfocrf 12, 32
 ; CHECK-NEXT:    mflr 0
 ; CHECK-NEXT:    stw 12, 8(1)
 ; CHECK-NEXT:    stdu 1, -176(1)
@@ -118,7 +118,7 @@ define void @jbd2_journal_commit_transaction(ptr %journal, i64 %inp1, i32 %inp2,
 ;
 ; CHECK-NO-ISEL-LABEL: jbd2_journal_commit_transaction:
 ; CHECK-NO-ISEL:       # %bb.0: # %entry
-; CHECK-NO-ISEL-NEXT:    mfcr 12
+; CHECK-NO-ISEL-NEXT:    mfocrf 12, 32
 ; CHECK-NO-ISEL-NEXT:    mflr 0
 ; CHECK-NO-ISEL-NEXT:    stw 12, 8(1)
 ; CHECK-NO-ISEL-NEXT:    stdu 1, -176(1)

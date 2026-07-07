@@ -76,10 +76,10 @@ body:             |
     ; CHECK:      bb.0.entry:
     ; CHECK-NEXT:   liveins: $r3, $r31, $cr3
 
-    ; CHECK:      $r12 = MFCR implicit killed $cr3
+    ; CHECK:      $r12 = MFOCRF killed $cr3
     ; CHECK-NEXT: STW killed $r12, 4, $r1
     ; CHECK-NEXT: STW killed $r31, -4, $r1 :: (store (s32) into %fixed-stack.0)
 
     ; CHECK:      $r31 = LWZ -4, $r1 :: (load (s32) from %fixed-stack.0)
     ; CHECK-NEXT: $r12 = LWZ 4, $r1
-    ; CHECK-NEXT: MTCRF 255, killed $r12 
+    ; CHECK-NEXT: $cr3 = MTOCRF killed $r12

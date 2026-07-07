@@ -673,6 +673,8 @@ void PPCFrameLowering::emitPrologue(MachineFunction &MF,
                                                                : PPC::SUBFIC);
   const MCInstrDesc &MoveFromCondRegInst = TII.get(isPPC64 ? PPC::MFCR8
                                                            : PPC::MFCR);
+  const MCInstrDesc &MoveFromSingleCRInst =
+      TII.get(isPPC64 ? PPC::MFOCRF8 : PPC::MFOCRF);
   const MCInstrDesc &StoreWordInst = TII.get(isPPC64 ? PPC::STW8 : PPC::STW);
   const MCInstrDesc &HashST =
       TII.get(isPPC64 ? (HasPrivileged ? PPC::HASHSTP8 : PPC::HASHST8)
@@ -787,14 +789,14 @@ void PPCFrameLowering::emitPrologue(MachineFunction &MF,
   // registers we have, and if we need to save the link register or not. This
   // lambda is to avoid duplicating the logic in 2 places.
   auto BuildMoveFromCR = [&]() {
-    if (isELFv2ABI && MustSaveCRs.size() == 1) {
-    // In the ELFv2 ABI, we are not required to save all CR fields.
-    // If only one CR field is clobbered, it is more efficient to use
-    // mfocrf to selectively save just that field, because mfocrf has short
-    // latency compares to mfcr.
-      assert(isPPC64 && "V2 ABI is 64-bit only.");
+    if (MustSaveCRs.size() == 1) {
+      // In Non 32 Bit ELF ABI, we are not required to save all CR fields.
+      // If only one CR field is clobbered, it is more efficient to use
+      // mfocrf to selectively save just that field, because mfocrf has short
+      // latency compares to mfcr.
+      assert(!Subtarget.is32BitELFABI() && "Non 32 Bit ELF ABI only.");
       MachineInstrBuilder MIB =
-          BuildMI(MBB, MBBI, dl, TII.get(PPC::MFOCRF8), TempReg);
+          BuildMI(MBB, MBBI, dl, MoveFromSingleCRInst, TempReg);
       MIB.addReg(MustSaveCRs[0], RegState::Kill);
     } else {
       MachineInstrBuilder MIB =
@@ -1772,11 +1774,11 @@ void PPCFrameLowering::emitEpilogue(MachineFunction &MF,
   assert(RBReg != ScratchReg && "Should have avoided ScratchReg");
 
   auto BuildMoveToCR = [&]() {
-    if (isELFv2ABI && MustSaveCRs.size() == 1) {
-      // In the ELFv2 ABI, we are not required to restore all CR fields.
+    if (MustSaveCRs.size() == 1) {
+      // In Non 32 Bit ELF ABI, we are not required to restore all CR fields.
       // If only one CR field was clobbered, use mtocrf to selectively
-      // restore just that field.
-      assert(isPPC64 && "V2 ABI is 64-bit only.");
+      // restore just that field.i
+      assert(!Subtarget.is32BitELFABI() && "Non 32 Bit ELF ABI only.");
       BuildMI(MBB, MBBI, dl, MoveToSingleCRInst, MustSaveCRs[0])
           .addReg(TempReg, getKillRegState(true));
     } else {

@@ -93,7 +93,7 @@ define dso_local signext i32 @main(i32 signext %argc, ptr nocapture readnone %ar
 ; BE-NEXT:    lwz 12, 8(1)
 ; BE-NEXT:    ld 31, -8(1)
 ; BE-NEXT:    mtlr 0
-; BE-NEXT:    mtcr 12
+; BE-NEXT:    mtcrf 32, 12 # cr2
 ; BE-NEXT:    blr
 ; BE-NEXT:  .LBB0_4: # %if.then3
 ; BE-NEXT:    ld 4, 0(1)

@@ -248,7 +248,7 @@ define hidden void @testCaller(i1 %incond) local_unnamed_addr align 2 nounwind {
 ;
 ; CHECK-BE-LABEL: testCaller:
 ; CHECK-BE:       # %bb.0: # %entry
-; CHECK-BE-NEXT:    mfcr r12
+; CHECK-BE-NEXT:    mfocrf r12, 32
 ; CHECK-BE-NEXT:    stw r12, 8(r1)
 ; CHECK-BE-NEXT:    mflr r0
 ; CHECK-BE-NEXT:    stdu r1, -80(r1)
@@ -335,7 +335,7 @@ define hidden void @testCaller(i1 %incond) local_unnamed_addr align 2 nounwind {
 ;
 ; CHECK-P9-BE-LABEL: testCaller:
 ; CHECK-P9-BE:       # %bb.0: # %entry
-; CHECK-P9-BE-NEXT:    mfcr r12
+; CHECK-P9-BE-NEXT:    mfocrf r12, 32
 ; CHECK-P9-BE-NEXT:    mflr r0
 ; CHECK-P9-BE-NEXT:    stw r12, 8(r1)
 ; CHECK-P9-BE-NEXT:    stdu r1, -80(r1)
