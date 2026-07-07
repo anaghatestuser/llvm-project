@@ -76,7 +76,7 @@ body:             |
     ; SAVEALL-LABEL: name: CR2Save
     ; SAVEALL: liveins: $x3, $cr2
     ; SAVEALL-NEXT: {{  $}}
-    ; SAVEALL-NEXT: $x12 = MFOCRF8 killed $cr2
+    ; SAVEALL-NEXT: $x12 = MFCR8 implicit killed $cr2
     ; SAVEALL-NEXT: STW8 killed $x12, 8, $x1
     ; SAVEALL-NEXT: renamable $x3 = ANDI8_rec killed renamable $x3, 1, implicit-def dead $cr0, implicit-def $cr0gt
     ; SAVEALL-NEXT: renamable $cr2lt = COPY $cr0gt

@@ -82,7 +82,8 @@ declare signext i32 @do_something(ptr)
 
 ; Prologue:
 ; CHECK64:         $x0 = MFLR8 implicit $lr8
-; CHECK64-NEXT:    $x12 = MFOCRF8 killed $cr2
+; ELFV2-NEXT:      $x12 = MFOCRF8 killed $cr2
+; V1ANDAIX-NEXT:   $x12 = MFCR8 implicit killed $cr2
 ; CHECK64-DAG:     STD $x31, -8, $x1
 ; CHECK64-DAG:     STW8 killed $x12, 8, $x1
 
@@ -114,7 +115,7 @@ declare signext i32 @do_something(ptr)
 
 ; Prologue:
 ; CHECK32:       $r0 = MFLR implicit $lr
-; CHECK32-NEXT:  $r12 = MFOCRF killed $cr2
+; CHECK32-NEXT:  $r12 = MFCR implicit killed $cr2
 ; CHECK32-DAG:   STW $r31, -4, $r1
 ; CHECK32-DAG:   STW killed $r12, 4, $r1
 ; CHECK32:       $r1 = STWU $r1, -80, $r1

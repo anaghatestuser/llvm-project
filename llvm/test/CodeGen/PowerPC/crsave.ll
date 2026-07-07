@@ -44,7 +44,7 @@ define i32 @test_cr2() nounwind uwtable {
 ; PPC64-LABEL: test_cr2:
 ; PPC64:       # %bb.0: # %entry
 ; PPC64-NEXT:    mflr 0
-; PPC64-NEXT:    mfocrf 12, 32
+; PPC64-NEXT:    mfcr 12
 ; PPC64-NEXT:    stw 12, 8(1)
 ; PPC64-NEXT:    stdu 1, -128(1)
 ; PPC64-NEXT:    std 0, 144(1)
@@ -236,7 +236,7 @@ define void @cloberOneNvCrField() {
 ;
 ; PPC64-LABEL: cloberOneNvCrField:
 ; PPC64:       # %bb.0: # %entry
-; PPC64-NEXT:    mfocrf 12, 32
+; PPC64-NEXT:    mfcr 12
 ; PPC64-NEXT:    stw 12, 8(1)
 ; PPC64-NEXT:    #APP
 ; PPC64-NEXT:    # clobbers

@@ -76,7 +76,7 @@ body:             |
     ; CHECK:      bb.0.entry:
     ; CHECK-NEXT:   liveins: $r3, $r31, $cr3
 
-    ; CHECK:      $r12 = MFOCRF killed $cr3
+    ; CHECK:      $r12 = MFCR implicit killed $cr3
     ; CHECK-NEXT: STW killed $r12, 4, $r1
     ; CHECK-NEXT: STW killed $r31, -4, $r1 :: (store (s32) into %fixed-stack.0)
 
