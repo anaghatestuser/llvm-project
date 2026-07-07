@@ -1776,7 +1776,7 @@ void PPCFrameLowering::emitEpilogue(MachineFunction &MF,
     if (MustSaveCRs.size() == 1) {
       // In Non 32 Bit ELF ABI, we are not required to restore all CR fields.
       // If only one CR field was clobbered, use mtocrf to selectively
-      // restore just that field.i
+      // restore just that field.
       assert(!Subtarget.is32BitELFABI() && "Non 32 Bit ELF ABI only.");
       BuildMI(MBB, MBBI, dl, MoveToSingleCRInst, MustSaveCRs[0])
           .addReg(TempReg, getKillRegState(true));
@@ -2563,12 +2563,14 @@ static void restoreCRs(bool is31, bool CR2Spilled, bool CR3Spilled,
   unsigned NumCRs =
       (CR2Spilled ? 1 : 0) + (CR3Spilled ? 1 : 0) + (CR4Spilled ? 1 : 0);
 
+  assert(NumCRs >= 1 && "At least one non-volatile CR field is restored.");
+
   if (NumCRs == 1) {
     // Use MTOCRF for single field
     unsigned CRReg = CR2Spilled ? PPC::CR2 : (CR3Spilled ? PPC::CR3 : PPC::CR4);
     MBB.insert(MI, BuildMI(*MF, DL, TII.get(PPC::MTOCRF), CRReg)
                        .addReg(MoveReg, getKillRegState(true)));
-  } else if (NumCRs > 1) {
+  } else {
     MBB.insert(MI, BuildMI(*MF, DL, TII.get(PPC::MTCRF))
                        .addImm(255)
                        .addReg(MoveReg, getKillRegState(true)));
