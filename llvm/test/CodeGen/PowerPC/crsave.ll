@@ -34,7 +34,7 @@ define i32 @test_cr2() nounwind uwtable {
 ; PPC32-NEXT:    bl foo
 ; PPC32-NEXT:    lwz 3, 20(31)
 ; PPC32-NEXT:    lwz 12, 24(31)
-; PPC32-NEXT:    mtcr 12
+; PPC32-NEXT:    mtocrf 32, 12
 ; PPC32-NEXT:    lwz 0, 36(1)
 ; PPC32-NEXT:    lwz 31, 28(1)
 ; PPC32-NEXT:    addi 1, 1, 32
@@ -229,7 +229,7 @@ define void @cloberOneNvCrField() {
 ; PPC32-NEXT:    # clobbers
 ; PPC32-NEXT:    #NO_APP
 ; PPC32-NEXT:    lwz 12, 24(31)
-; PPC32-NEXT:    mtcr 12
+; PPC32-NEXT:    mtocrf 32, 12
 ; PPC32-NEXT:    lwz 31, 28(1)
 ; PPC32-NEXT:    addi 1, 1, 32
 ; PPC32-NEXT:    blr

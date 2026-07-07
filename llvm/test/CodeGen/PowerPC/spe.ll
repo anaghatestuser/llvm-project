@@ -1140,7 +1140,7 @@ define i32 @test_dcmpueq(double %a, double %b) #0 {
 ; EFPU2-NEXT:    lwz 28, 32(1) # 4-byte Folded Reload
 ; EFPU2-NEXT:    lwz 12, 24(1)
 ; EFPU2-NEXT:    lwz 27, 28(1) # 4-byte Folded Reload
-; EFPU2-NEXT:    mtcr 12
+; EFPU2-NEXT:    mtcrf 32, 12 # cr2
 ; EFPU2-NEXT:    lwz 0, 52(1)
 ; EFPU2-NEXT:    addi 1, 1, 48
 ; EFPU2-NEXT:    mtlr 0
@@ -1211,7 +1211,7 @@ define i1 @test_dcmpne(double %a, double %b) #0 {
 ; EFPU2-NEXT:    lwz 28, 32(1) # 4-byte Folded Reload
 ; EFPU2-NEXT:    lwz 12, 24(1)
 ; EFPU2-NEXT:    lwz 27, 28(1) # 4-byte Folded Reload
-; EFPU2-NEXT:    mtcr 12
+; EFPU2-NEXT:    mtcrf 32, 12 # cr2
 ; EFPU2-NEXT:    lwz 0, 52(1)
 ; EFPU2-NEXT:    addi 1, 1, 48
 ; EFPU2-NEXT:    mtlr 0

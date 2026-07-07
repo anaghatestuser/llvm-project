@@ -2546,9 +2546,10 @@ bool PPCFrameLowering::spillCalleeSavedRegisters(
   return true;
 }
 
-static void restoreCRs(MachineBasicBlock &MBB, MachineBasicBlock::iterator MI,
+static void restoreCRs(bool is31, bool CR2Spilled, bool CR3Spilled,
+                       bool CR4Spilled, MachineBasicBlock &MBB,
+                       MachineBasicBlock::iterator MI,
                        ArrayRef<CalleeSavedInfo> CSI, unsigned CSIIndex) {
-
   MachineFunction *MF = MBB.getParent();
   const PPCInstrInfo &TII = *MF->getSubtarget<PPCSubtarget>().getInstrInfo();
   DebugLoc DL;
@@ -2558,9 +2559,20 @@ static void restoreCRs(MachineBasicBlock &MBB, MachineBasicBlock::iterator MI,
   MBB.insert(MI,
              addFrameReference(BuildMI(*MF, DL, TII.get(PPC::LWZ), MoveReg),
                                CSI[CSIIndex].getFrameIdx()));
-  MBB.insert(MI, BuildMI(*MF, DL, TII.get(PPC::MTCRF))
-                     .addImm(255)
-                     .addReg(MoveReg, getKillRegState(true)));
+  // Count how many CR fields need restoring
+  unsigned NumCRs =
+      (CR2Spilled ? 1 : 0) + (CR3Spilled ? 1 : 0) + (CR4Spilled ? 1 : 0);
+
+  if (NumCRs == 1) {
+    // Use MTOCRF for single field
+    unsigned CRReg = CR2Spilled ? PPC::CR2 : (CR3Spilled ? PPC::CR3 : PPC::CR4);
+    MBB.insert(MI, BuildMI(*MF, DL, TII.get(PPC::MTOCRF), CRReg)
+                       .addReg(MoveReg, getKillRegState(true)));
+  } else if (NumCRs > 1) {
+    MBB.insert(MI, BuildMI(*MF, DL, TII.get(PPC::MTCRF))
+                       .addImm(255)
+                       .addReg(MoveReg, getKillRegState(true)));
+  }
 }
 
 MachineBasicBlock::iterator PPCFrameLowering::
@@ -2613,7 +2625,9 @@ bool PPCFrameLowering::restoreCalleeSavedRegisters(
   const PPCInstrInfo &TII = *Subtarget.getInstrInfo();
   PPCFunctionInfo *FI = MF->getInfo<PPCFunctionInfo>();
   bool MustSaveTOC = FI->mustSaveTOC();
-  bool CRSpilled = false;
+  bool CR2Spilled = false;
+  bool CR3Spilled = false;
+  bool CR4Spilled = false;
   unsigned CSIIndex = 0;
   BitVector Restored(TRI->getNumRegs());
 
@@ -2636,19 +2650,26 @@ bool PPCFrameLowering::restoreCalleeSavedRegisters(
     if (isCalleeSavedCR(Reg) && !Subtarget.is32BitELFABI())
       continue;
 
-    if (isCalleeSavedCR(Reg)) {
-      CRSpilled = true;
+    if (Reg == PPC::CR2) {
+      CR2Spilled = true;
       // The spill slot is associated only with CR2, which is the
-      // first nonvolatile CR spilled.  Record its CSI index here.
-      if (Reg == PPC::CR2)
-        CSIIndex = i;
+      // first nonvolatile spilled.  Save it here.
+      CSIIndex = i;
+      continue;
+    } else if (Reg == PPC::CR3) {
+      CR3Spilled = true;
+      continue;
+    } else if (Reg == PPC::CR4) {
+      CR4Spilled = true;
       continue;
     } else {
       // On 32-bit ELF when we first encounter a non-CR register after seeing at
       // least one CR register, restore all spilled CRs together.
-      if (CRSpilled) {
-        restoreCRs(MBB, I, CSI, CSIIndex);
-        CRSpilled = false;
+      if (CR2Spilled || CR3Spilled || CR4Spilled) {
+        bool is31 = needsFP(*MF);
+        restoreCRs(is31, CR2Spilled, CR3Spilled, CR4Spilled, MBB, I, CSI,
+                   CSIIndex);
+        CR2Spilled = CR3Spilled = CR4Spilled = false;
       }
 
       if (CSI[i].isSpilledToReg()) {
@@ -2703,10 +2724,12 @@ bool PPCFrameLowering::restoreCalleeSavedRegisters(
     }
   }
 
-  // If we haven't yet restored the CRs, do so now.
-  if (CRSpilled) {
-    assert(Subtarget.is32BitELFABI() && "Only set CRSpilled on 32-bit SVR4.");
-    restoreCRs(MBB, I, CSI, CSIIndex);
+  // If we haven't yet spilled the CRs, do so now.
+  if (CR2Spilled || CR3Spilled || CR4Spilled) {
+    assert(Subtarget.is32BitELFABI() &&
+           "Only set CR[2|3|4]Spilled on 32-bit SVR4.");
+    bool is31 = needsFP(*MF);
+    restoreCRs(is31, CR2Spilled, CR3Spilled, CR4Spilled, MBB, I, CSI, CSIIndex);
   }
 
   return true;
