@@ -1604,7 +1604,6 @@ TEST_F(PointerFlowTest, RefBindFunctionCallInitializer) {
   EXPECT_EQ(*Sum, makeEdges(__LINE__, {{{"r", 1U}, {"g", 1U, true}}}));
 }
 
-
 //////////////////////////////////////////////////////////////
 //          System-header contributor opt-out gate.         //
 //          Spec: tu-summary-extraction,                    //
