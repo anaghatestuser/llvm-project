@@ -283,6 +283,131 @@ TEST_F(MemoryTest, TesetMemoryCacheRead) {
                                                        // old cache
 }
 
+TEST_F(MemoryTest, TestAddL1CacheDataMergesOverlappingChunks) {
+  ArchSpec arch("arm64-apple-macosx");
+
+  Platform::SetHostPlatform(PlatformRemoteMacOSX::CreateInstance(true, &arch));
+
+  DebuggerSP debugger_sp = Debugger::CreateInstance();
+  ASSERT_TRUE(debugger_sp);
+
+  TargetSP target_sp = CreateTarget(debugger_sp, arch);
+  ASSERT_TRUE(target_sp);
+
+  ProcessSP process_sp = CreateProcess(target_sp);
+  ASSERT_TRUE(process_sp);
+
+  DummyProcess *process = static_cast<DummyProcess *>(process_sp.get());
+  MemoryCache &mem_cache = process->GetMemoryCache();
+  Status error;
+
+  // Two L1 chunks can end up covering the same address.  AddL1CacheData()
+  // maintains no-overlap-chunks by merging a new chunk with every chunk it
+  // intersects into one chunk spanning their union. Verify the merge for the
+  // various overlap shapes.
+  auto add = [&](lldb::addr_t addr, size_t size, uint8_t fill) {
+    mem_cache.AddL1CacheData(addr,
+                             std::make_shared<DataBufferHeap>(size, fill));
+  };
+
+  // Reads [addr, addr+size). A zero max read size makes any cache miss fail, so
+  // a full-size return proves the range was served entirely from one L1 chunk.
+  auto read_sp = std::make_shared<DataBufferHeap>(0x400, 0);
+  auto l1_read = [&](lldb::addr_t addr, size_t size) -> size_t {
+    process->SetMaxReadSize(0);
+    memset(read_sp->GetBytes(), 0, size);
+    return mem_cache.Read(addr, read_sp->GetBytes(), size, error);
+  };
+  auto bytes_in = [&](size_t offset, size_t len, uint8_t val) -> bool {
+    const uint8_t *bytes = read_sp->GetBytes();
+    for (size_t i = offset; i < offset + len; ++i)
+      if (bytes[i] != val)
+        return false;
+    return true;
+  };
+
+  // Case 1: the new chunk extends the existing one to the right.
+  //   old [0x1000, 0x1100)  new [0x1080, 0x1180)  =>  [0x1000, 0x1180)
+  // Each case clears the cache first so the cases are independent.
+  mem_cache.Clear();
+  add(0x1000, 0x100, 0xAA);
+  add(0x1080, 0x100, 0xBB);
+  EXPECT_EQ(l1_read(0x1000, 0x180), 0x180u); // merged into a single chunk
+  EXPECT_TRUE(bytes_in(0x0, 0x80, 0xAA));    // old bytes outside the overlap
+  EXPECT_TRUE(bytes_in(0x80, 0x100, 0xBB));  // overlap + new: new wins
+
+  // Case 2: the new chunk extends the existing one to the left.
+  //   old [0x2080, 0x2180)  new [0x2000, 0x2100)  =>  [0x2000, 0x2180)
+  mem_cache.Clear();
+  add(0x2080, 0x100, 0xAA);
+  add(0x2000, 0x100, 0xBB);
+  EXPECT_EQ(l1_read(0x2000, 0x180), 0x180u);
+  EXPECT_TRUE(bytes_in(0x0, 0x100, 0xBB));  // new + overlap: new wins
+  EXPECT_TRUE(bytes_in(0x100, 0x80, 0xAA)); // old bytes outside the overlap
+
+  // Case 3: the new chunk fully covers the existing one.
+  //   old [0x3040, 0x3080)  new [0x3000, 0x3100)  =>  [0x3000, 0x3100)
+  mem_cache.Clear();
+  add(0x3040, 0x40, 0xAA);
+  add(0x3000, 0x100, 0xBB);
+  EXPECT_EQ(l1_read(0x3000, 0x100), 0x100u);
+  EXPECT_TRUE(bytes_in(0x0, 0x100, 0xBB));
+
+  // Case 4: the new chunk falls entirely within the existing one.
+  //   old [0x4000, 0x4200)  new [0x4080, 0x4100)  =>  [0x4000, 0x4200)
+  mem_cache.Clear();
+  add(0x4000, 0x200, 0xAA);
+  add(0x4080, 0x80, 0xBB);
+  EXPECT_EQ(l1_read(0x4000, 0x200), 0x200u);
+  EXPECT_TRUE(bytes_in(0x0, 0x80, 0xAA));    // old head
+  EXPECT_TRUE(bytes_in(0x80, 0x80, 0xBB));   // new wins in the middle
+  EXPECT_TRUE(bytes_in(0x100, 0x100, 0xAA)); // old tail
+
+  // Case 5: the new chunk bridges two existing chunks, overlapping both.
+  //   old [0x5000, 0x5080)  old [0x5100, 0x5180)  new [0x5040, 0x5140)
+  //   =>  [0x5000, 0x5180)
+  mem_cache.Clear();
+  add(0x5000, 0x80, 0xAA);
+  add(0x5100, 0x80, 0xCC);
+  add(0x5040, 0x100, 0xBB);
+  EXPECT_EQ(l1_read(0x5000, 0x180), 0x180u); // all three merged into one
+  EXPECT_TRUE(bytes_in(0x0, 0x40, 0xAA));    // first chunk, outside the overlap
+  EXPECT_TRUE(bytes_in(0x40, 0x100, 0xBB));  // new spans the middle
+  EXPECT_TRUE(bytes_in(0x140, 0x40, 0xCC)); // second chunk, outside the overlap
+
+  // Case 6: chunks that do not overlap are left separate, so a read spanning
+  // both misses while each is still served on its own.
+  //   [0x6000, 0x6080)  and  [0x6100, 0x6180), with a gap in between.
+  mem_cache.Clear();
+  add(0x6000, 0x80, 0xAA);
+  add(0x6100, 0x80, 0xBB);
+  EXPECT_EQ(l1_read(0x6000, 0x80), 0x80u);
+  EXPECT_TRUE(bytes_in(0x0, 0x80, 0xAA));
+  EXPECT_EQ(l1_read(0x6100, 0x80), 0x80u);
+  EXPECT_TRUE(bytes_in(0x0, 0x80, 0xBB));
+  EXPECT_NE(l1_read(0x6000, 0x180), 0x180u); // not one chunk: not fully served
+
+  // Case 7: adjacent (touching but not overlapping) chunks are also left
+  // separate, matching the intersect-only merge rule.
+  //   [0x7000, 0x7080)  and  [0x7080, 0x7100).
+  mem_cache.Clear();
+  add(0x7000, 0x80, 0xAA);
+  add(0x7080, 0x80, 0xBB);
+  EXPECT_NE(l1_read(0x7000, 0x100), 0x100u);
+
+  // A write anywhere in a merged chunk flushes the whole chunk, so a re-read
+  // comes from the process rather than returning stale bytes. This is the
+  // condition the disjoint invariant guarantees.
+  mem_cache.Clear();
+  add(0x8000, 0x100, 0xAA);
+  add(0x8080, 0x100, 0xBB); // => merged [0x8000, 0x8180)
+  mem_cache.Flush(0x8040, 0x4);
+  process->SetFiller(0xDD);
+  process->SetMaxReadSize(0x1000);
+  ASSERT_EQ(mem_cache.Read(0x8040, read_sp->GetBytes(), 0x4, error), 0x4u);
+  EXPECT_TRUE(bytes_in(0x0, 0x4, 0xDD));
+}
+
 TEST_F(MemoryTest, TestReadInteger) {
   ArchSpec arch("x86_64-apple-macosx-");
 
