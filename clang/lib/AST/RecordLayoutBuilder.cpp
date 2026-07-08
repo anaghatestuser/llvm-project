@@ -2693,6 +2693,25 @@ MicrosoftRecordLayoutBuilder::getAdjustedElementInfo(
   auto TInfo =
       Context.getTypeInfoInChars(FD->getType()->getUnqualifiedDesugaredType());
   ElementInfo Info{TInfo.Width, TInfo.Align};
+  // Types like x86_fp80 (long double with /Qlong-double) require 16-byte
+  // (or greater) for correctness.
+  bool ContainsX86FP80 = false;
+  std::function<bool(QualType)> CheckForX86FP80 = [&](QualType Ty) -> bool {
+    const Type *BaseType = Ty->getBaseElementTypeUnsafe();
+    if (const auto *BT = dyn_cast<BuiltinType>(BaseType)) {
+      return BT->getKind() == BuiltinType::LongDouble &&
+             &Context.getTargetInfo().getLongDoubleFormat() ==
+                 &llvm::APFloat::x87DoubleExtended();
+    }
+    if (const auto *RT = dyn_cast<RecordType>(BaseType)) {
+      for (const auto *Field : RT->getDecl()->fields()) {
+        if (CheckForX86FP80(Field->getType()))
+          return true;
+      }
+    }
+    return false;
+  };
+  ContainsX86FP80 = CheckForX86FP80(FD->getType());
   // Respect align attributes on the field.
   CharUnits FieldRequiredAlignment =
       Context.toCharUnitsFromBits(FD->getMaxAlignment());
@@ -2717,10 +2736,12 @@ MicrosoftRecordLayoutBuilder::getAdjustedElementInfo(
     // Capture required alignment as a side-effect.
     RequiredAlignment = std::max(RequiredAlignment, FieldRequiredAlignment);
   }
-  // Respect pragma pack, attribute pack and declspec align
-  if (!MaxFieldAlignment.isZero())
+  // Respect pragma pack, attribute pack and declspec align, but not for types
+  // that require specific alignment for correctness (e.g., x86_fp80 needs
+  // 16-byte alignment for movaps instructions).
+  if (!MaxFieldAlignment.isZero() && !ContainsX86FP80)
     Info.Alignment = std::min(Info.Alignment, MaxFieldAlignment);
-  if (FD->hasAttr<PackedAttr>())
+  if (FD->hasAttr<PackedAttr>() && !ContainsX86FP80)
     Info.Alignment = CharUnits::One();
   Info.Alignment = std::max(Info.Alignment, FieldRequiredAlignment);
   return Info;
