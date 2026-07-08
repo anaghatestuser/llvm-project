@@ -1605,6 +1605,7 @@ TEST_F(PointerFlowTest, RefBindFunctionCallInitializer) {
   EXPECT_EQ(*Sum, makeEdges(__LINE__, {{{"r", 1U}, {"g", 1U, true}}}));
 }
 
+<<<<<<< HEAD
 //////////////////////////////////////////////////////////////
 //          Local-entity inclusion option tests             //
 //////////////////////////////////////////////////////////////
@@ -1650,6 +1651,8 @@ TEST_F(PointerFlowTest, LocalPointerReportedWhenIncluded) {
   EXPECT_TRUE(getEntitySummary("foo"));
 }
 
+=======
+>>>>>>> bb01436c7b10 (Fix formatting)
 //////////////////////////////////////////////////////////////
 //          System-header contributor opt-out gate.         //
 //          Spec: tu-summary-extraction,                    //
