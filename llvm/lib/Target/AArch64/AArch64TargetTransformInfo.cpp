@@ -2205,6 +2205,69 @@ static std::optional<Instruction *> instCombineZExtSVECmpNE(InstCombiner &IC,
   return std::nullopt;
 }
 
+static std::optional<Instruction *> isZextedCmpneUMin(Value *V) {
+  Instruction *CmpNE;
+  if (!match(V, m_ZExt(m_Instruction(CmpNE))))
+    return std::nullopt;
+
+  Value *Pg;
+  Instruction *UMin;
+  if (!match(CmpNE, m_Intrinsic<Intrinsic::aarch64_sve_cmpne>(
+                        m_Value(Pg), m_Zero(), m_Instruction(UMin))) ||
+      !isAllActivePredicate(Pg) || V->getType() != UMin->getType())
+    return std::nullopt;
+
+  Value *UMinPg;
+  if (!match(UMin, m_Intrinsic<Intrinsic::aarch64_sve_umin_u>(
+                       m_Value(UMinPg), m_Value(), m_Value())) ||
+      !isAllActivePredicate(UMinPg))
+    return std::nullopt;
+
+  return UMin;
+}
+
+// InstCombine:
+// zext(cmpne(0, umin(zext(cmpne(0, umin(%a, %b)))
+//                    zext(cmpne(0, umin(%c, %d))))))
+// ->
+// zext(cmpne(0, umin(umin(%a, %b),
+//                    umin(%c, %d))))
+//
+// To remove redundant ZExt and CmpNE intrinsics.
+static std::optional<Instruction *>
+instCombineZExtCmpNEUMinTree(InstCombiner &IC, IntrinsicInst &II) {
+  Value *Pg = II.getOperand(0);
+  if (!isAllActivePredicate(Pg) || !II.hasOneUse())
+    return std::nullopt;
+
+  auto ZExt = cast<Instruction>(*II.user_begin());
+  auto _UMin = isZextedCmpneUMin(ZExt);
+  if (!_UMin)
+    return std::nullopt;
+  Instruction *UMin = *_UMin;
+  // Check for outer UMin single use to avoid generating an extra UMin
+  if (!UMin->hasOneUse())
+    return std::nullopt;
+
+  auto LhsUMin = isZextedCmpneUMin(UMin->getOperand(1));
+  auto RhsUMin = isZextedCmpneUMin(UMin->getOperand(2));
+  if (!LhsUMin || !RhsUMin)
+    return std::nullopt;
+
+  IC.Builder.SetInsertPoint(ZExt);
+  Type *Ty = UMin->getType();
+  Value *NewUMin = IC.Builder.CreateIntrinsic(Intrinsic::aarch64_sve_umin_u, Ty,
+                                              {Pg, *LhsUMin, *RhsUMin});
+  Value *NewCmpne =
+      IC.Builder.CreateIntrinsic(Intrinsic::aarch64_sve_cmpne, Ty,
+                                 {Pg, ConstantInt::getNullValue(Ty), NewUMin});
+  Value *NewZext = IC.Builder.CreateZExt(NewCmpne, Ty);
+
+  IC.replaceInstUsesWith(*ZExt, NewZext);
+  IC.eraseInstFromFunction(*ZExt);
+  return &II;
+}
+
 static std::optional<Instruction *> instCombineSVECmpNE(InstCombiner &IC,
                                                         IntrinsicInst &II) {
   LLVMContext &Ctx = II.getContext();
@@ -2213,6 +2276,9 @@ static std::optional<Instruction *> instCombineSVECmpNE(InstCombiner &IC,
     return Res;
 
   if (auto Res = instCombineZExtSVECmpNE(IC, II))
+    return Res;
+
+  if (auto Res = instCombineZExtCmpNEUMinTree(IC, II))
     return Res;
 
   if (!isAllActivePredicate(II.getArgOperand(0)))
