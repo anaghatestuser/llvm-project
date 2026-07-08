@@ -15,7 +15,7 @@
 
 namespace LIBC_NAMESPACE_DECL {
 
-void FreeList::push(Node *node) {
+void FreeList::push(Node *__restrict__ node) {
   if (begin_) {
     LIBC_ASSERT(BlockRef::from_usable_space(node).outer_size() ==
                     begin_->block().outer_size() &&
@@ -26,11 +26,13 @@ void FreeList::push(Node *node) {
     begin_->prev->next = node;
     begin_->prev = node;
   } else {
-    begin_ = node->prev = node->next = node;
+    begin_ = node;
+    node->prev = node;
+    node->next = node;
   }
 }
 
-void FreeList::remove(Node *node) {
+void FreeList::remove(Node *__restrict__ node) {
   LIBC_ASSERT(begin_ && "cannot remove from empty list");
   if (node == node->next) {
     LIBC_ASSERT(node == begin_ &&
