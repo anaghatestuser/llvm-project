@@ -1771,11 +1771,11 @@ void PPCFrameLowering::emitEpilogue(MachineFunction &MF,
   assert(RBReg != ScratchReg && "Should have avoided ScratchReg");
 
   auto BuildMoveToCR = [&]() {
+    assert(!Subtarget.is32BitELFABI() && "Non 32 Bit ELF ABI only.");
     if (MustSaveCRs.size() == 1) {
       // In Non 32 Bit ELF ABI, we are not required to restore all CR fields.
       // If only one CR field was clobbered, use mtocrf to selectively
       // restore just that field.
-      assert(!Subtarget.is32BitELFABI() && "Non 32 Bit ELF ABI only.");
       BuildMI(MBB, MBBI, dl, MoveToSingleCRInst, MustSaveCRs[0])
           .addReg(TempReg, getKillRegState(true));
     } else {
@@ -2548,6 +2548,7 @@ static void restoreCRs(bool is31, bool CR2Spilled, bool CR3Spilled,
                        bool CR4Spilled, MachineBasicBlock &MBB,
                        MachineBasicBlock::iterator MI,
                        ArrayRef<CalleeSavedInfo> CSI, unsigned CSIIndex) {
+
   MachineFunction *MF = MBB.getParent();
   const PPCInstrInfo &TII = *MF->getSubtarget<PPCSubtarget>().getInstrInfo();
   DebugLoc DL;
