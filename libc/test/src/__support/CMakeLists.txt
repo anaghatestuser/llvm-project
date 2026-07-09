@@ -81,6 +81,18 @@ if(LLVM_LIBC_FULL_BUILD AND NOT LIBC_TARGET_OS_IS_GPU)
     DEPENDS
       ${freelist_heap_test_deps}
   )
+  add_libc_test(
+    sbrk_heap_test
+    HERMETIC_TEST_ONLY
+    SUITE
+      libc-support-tests
+    SRCS
+      sbrk_heap_test.cpp
+    DEPENDS
+      libc.src.__support.CPP.span
+      libc.src.__support.sbrk_heap
+      libc.src.__support.block
+  )
 endif()
 
 add_libc_test(
