@@ -1,6 +1,7 @@
 ## Test relocation specifiers with different behaviors with non-PIC and PIC.
 ! RUN: llvm-mc %s -triple=sparcv9 --position-independent -filetype=obj | llvm-readobj -r - | FileCheck --check-prefix=PIC %s
 ! RUN: llvm-mc %s -triple=sparcv9 -filetype=obj | llvm-readobj -r - | FileCheck --check-prefix=NOPIC %s
+! RUN: llvm-mc %s -triple=sparcv9 --position-independent -filetype=obj | llvm-objdump -d - | FileCheck --check-prefix=PIC-INST %s
 
 ! PIC:      .rela.text {
 ! PIC-NEXT:   0x{{[0-9,A-F]+}} R_SPARC_PC22 _GLOBAL_OFFSET_TABLE_ 0x4
@@ -99,3 +100,24 @@ pic13:
         restore
 .Lfunc_end0:
         .size pic13, .Lfunc_end0-pic13
+
+        .section ".text"
+        .text
+        .globl  abs_hi_lo
+        .align  4
+        .type   abs_hi_lo,@function
+abs = 0xfedcba98
+abs_hi_lo:
+! PIC-INST-LABEL: <abs_hi_lo>:
+! PIC-INST-NEXT:  sethi 0x16a09e, %l5
+! PIC-INST-NEXT:  or %l5, 0x199, %l5
+! PIC-INST-NEXT:  sethi 0x3fb72e, %o0
+! PIC-INST-NEXT:  xor %o0, 0x298, %o0
+        sethi   %hi(0x5a827999), %l5
+        or      %l5, %lo(0x5a827999), %l5
+        sethi   %hi(abs), %o0
+        xor     %o0, %lo(abs), %o0
+        retl
+        nop
+.Lfunc_end1:
+        .size abs_hi_lo, .Lfunc_end1-abs_hi_lo
