@@ -120,6 +120,43 @@ attribute, are:
 To see a working example of an attribute plugin, see `the Attribute.cpp example
 <https://github.com/llvm/llvm-project/blob/main/clang/examples/Attribute/Attribute.cpp>`_.
 
+Emitting diagnostics
+====================
+
+A plugin emits diagnostics through the ``DiagnosticsEngine`` obtained from the
+``CompilerInstance``. Passing a warning-group name to ``getCustomDiagID`` puts
+the diagnostic in that group, so users can control it with ``-W`` flags exactly
+like a built-in warning. By convention a plugin's group is named
+``<plugin>-plugin`` (for the plugin registered under ``<plugin>``); clang
+registers that group for every loaded plugin.
+
+.. code-block:: c++
+
+  DiagnosticsEngine &D = CI.getDiagnostics();
+  unsigned ID = D.getCustomDiagID(
+      DiagnosticsEngine::Warning, "my plugin found something odd about '%0'",
+      "print-fns-plugin");
+  D.Report(Loc, ID) << Name;
+
+The warning is on by default, prints ``[-Wprint-fns-plugin]`` so users can see
+how to control it, and can be:
+
+* silenced with ``-Wno-print-fns-plugin``, or with the ``-Wno-plugin`` umbrella
+  that covers every loaded plugin, and
+* turned into an error with ``-Werror=print-fns-plugin``.
+
+The same grouping applies to remarks and errors. A remark
+(``DiagnosticsEngine::Remark``) placed in a group is off by default, like a
+built-in remark, and is opted into with ``-R<group>``; ``-W`` flags do not
+affect it. An error keeps its severity regardless of any group flag, so a
+``-Wno-<group>`` can never silence a grouped error.
+
+A plugin may further split its diagnostics into subgroups named
+``<plugin>-plugin-<subgroup>``; each subgroup is controlled by its own name, by
+the ``<plugin>-plugin`` group, and by the ``-Wplugin`` umbrella. A
+``-W<plugin>-plugin`` flag that no loaded plugin claims is reported as an unknown
+warning option once all plugins have loaded, so misspellings are still caught.
+
 Putting it all together
 =======================
 
