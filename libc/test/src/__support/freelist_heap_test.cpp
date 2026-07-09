@@ -14,10 +14,17 @@
 #include "src/__support/CPP/span.h"
 #include "src/__support/freelist_heap.h"
 #include "src/__support/macros/config.h"
+#include "src/__support/macros/properties/os.h"
 #include "src/string/memcmp.h"
 #include "src/string/memcpy.h"
 #include "src/string/memory_utils/inline_memset.h"
 #include "test/UnitTest/Test.h"
+
+#if defined(LIBC_TARGET_OS_IS_LINUX)
+#include "hdr/sys_mman_macros.h"
+#include "src/sys/mman/mmap.h"
+#include "src/sys/mman/munmap.h"
+#endif
 
 asm(R"(
 .globl _end, __llvm_libc_heap_limit
@@ -346,3 +353,61 @@ TEST_FOR_EACH_ALLOCATOR(InvalidAlignedAllocAlignment, 2048) {
   ptr = allocator.aligned_allocate(0, 8);
   EXPECT_EQ(ptr, static_cast<void *>(nullptr));
 }
+
+TEST(LlvmLibcFreeListHeap, Adopt) {
+  constexpr size_t N = 2048;
+  byte buf1[N] = {byte(0)};
+  byte buf2[N] = {byte(0)};
+
+  FreeListHeap allocator(buf1);
+  void *ptr1 = allocator.allocate(1500);
+  EXPECT_NE(ptr1, static_cast<void *>(nullptr));
+
+  // Initial buffer is now almost full; allocating another 1500 bytes should fail.
+  void *ptr_fail = allocator.allocate(1500);
+  EXPECT_EQ(ptr_fail, static_cast<void *>(nullptr));
+
+  // Adopt the second buffer into the heap.
+  EXPECT_TRUE(allocator.adopt(buf2));
+
+  // Now allocating 1500 bytes should succeed from the adopted buffer.
+  void *ptr2 = allocator.allocate(1500);
+  EXPECT_NE(ptr2, static_cast<void *>(nullptr));
+
+  allocator.free(ptr1);
+  allocator.free(ptr2);
+}
+
+#if defined(LIBC_TARGET_OS_IS_LINUX)
+TEST(LlvmLibcFreeListHeap, AdoptMMap) {
+  constexpr size_t PAGE_SIZE = 4096;
+  void *addr = LIBC_NAMESPACE::mmap(nullptr, PAGE_SIZE, PROT_READ | PROT_WRITE,
+                                    MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+  ASSERT_NE(addr, MAP_FAILED);
+
+  span<byte> region(reinterpret_cast<byte *>(addr), PAGE_SIZE);
+  FreeListHeap allocator(region);
+
+  void *ptr1 = allocator.allocate(512);
+  EXPECT_NE(ptr1, static_cast<void *>(nullptr));
+
+  // Allocate a second page via mmap and adopt it into the heap.
+  void *addr2 = LIBC_NAMESPACE::mmap(nullptr, PAGE_SIZE * 2,
+                                     PROT_READ | PROT_WRITE,
+                                     MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+  ASSERT_NE(addr2, MAP_FAILED);
+  span<byte> region2(reinterpret_cast<byte *>(addr2), PAGE_SIZE * 2);
+
+  EXPECT_TRUE(allocator.adopt(region2));
+
+  // Now we should be able to allocate a larger block from the newly adopted region!
+  void *ptr2 = allocator.allocate(PAGE_SIZE);
+  EXPECT_NE(ptr2, static_cast<void *>(nullptr));
+
+  allocator.free(ptr1);
+  allocator.free(ptr2);
+
+  EXPECT_EQ(LIBC_NAMESPACE::munmap(addr, PAGE_SIZE), 0);
+  EXPECT_EQ(LIBC_NAMESPACE::munmap(addr2, PAGE_SIZE * 2), 0);
+}
+#endif // LIBC_TARGET_OS_IS_LINUX
