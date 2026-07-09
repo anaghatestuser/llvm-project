@@ -64,8 +64,6 @@ private:
 
   bool shrink_in_place(BlockRef block, size_t size);
 
-  bool is_valid_ptr(void *ptr) { return ptr >= begin && ptr < end; }
-
   cpp::byte *begin;
   cpp::byte *end;
   bool is_initialized = false;
@@ -140,8 +138,6 @@ LIBC_INLINE void FreeListHeap::free(void *ptr) {
 
   cpp::byte *bytes = static_cast<cpp::byte *>(ptr);
 
-  LIBC_ASSERT(is_valid_ptr(bytes) && "Invalid pointer");
-
   BlockRef block = BlockRef::from_usable_space(bytes);
   LIBC_ASSERT(block.next() && "sentinel last block cannot be freed");
   LIBC_ASSERT(block.used() && "double free");
@@ -205,9 +201,6 @@ LIBC_INLINE void *FreeListHeap::realloc(void *ptr, size_t size) {
     return allocate(size);
 
   cpp::byte *bytes = static_cast<cpp::byte *>(ptr);
-
-  if (!is_valid_ptr(bytes))
-    return nullptr;
 
   BlockRef block = BlockRef::from_usable_space(bytes);
   if (!block.used())
