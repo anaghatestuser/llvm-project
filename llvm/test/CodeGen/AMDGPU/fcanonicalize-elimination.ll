@@ -76,9 +76,9 @@ define amdgpu_kernel void @test_fold_canonicalize_add_value_f32(ptr addrspace(1)
 
 ; GCN-LABEL: {{^}}test_fold_canonicalize_sqrt_value_f32:
 ; GCN: v_sqrt_f32_e32 [[V:v[0-9]+]], v{{[0-9]+}}
-; GCN-NOT: v_mul
-; GCN-NOT: v_max
-; GCN: {{flat|global}}_store_dword v{{.+}}, [[V]]
+; VI: v_mul_f32_e32 {{v[0-9]+}}, 1.0, [[V]]
+; GFX9: v_max_f32_e32 {{v[0-9]+}}, [[V]], [[V]]
+; GCN: {{flat|global}}_store_dword
 define amdgpu_kernel void @test_fold_canonicalize_sqrt_value_f32(ptr addrspace(1) %arg) {
   %id = tail call i32 @llvm.amdgcn.workitem.id.x()
   %gep = getelementptr inbounds float, ptr addrspace(1) %arg, i32 %id
@@ -825,7 +825,9 @@ define float @v_test_canonicalize_cubeid(float %a, float %b, float %c) {
 
 ; GCN-LABEL: {{^}}v_test_canonicalize_frexp_mant:
 ; GCN: s_waitcnt
-; GCN-NEXT: v_frexp_mant_f32_e32 v0, v0
+; GCN-NEXT: v_frexp_mant_f32_e32 [[V:v[0-9]+]], v0
+; VI-NEXT: v_mul_f32_e32 v0, 1.0, [[V]]
+; GFX9-NEXT: v_max_f32_e32 v0, [[V]], [[V]]
 ; GCN-NEXT: s_setpc_b64
 define float @v_test_canonicalize_frexp_mant(float %a) {
   %cvt = call float @llvm.amdgcn.frexp.mant.f32(float %a)
@@ -835,7 +837,9 @@ define float @v_test_canonicalize_frexp_mant(float %a) {
 
 ; GCN-LABEL: {{^}}v_test_canonicalize_amdgcn_log:
 ; GCN: s_waitcnt
-; GCN-NEXT: v_log_f32
+; GCN-NEXT: v_log_f32_e32 [[V:v[0-9]+]], v0
+; VI-NEXT: v_mul_f32_e32 v0, 1.0, [[V]]
+; GFX9-NEXT: v_max_f32_e32 v0, [[V]], [[V]]
 ; GCN-NEXT: s_setpc_b64
 define float @v_test_canonicalize_amdgcn_log(float %a) {
   %log = call float @llvm.amdgcn.log.f32(float %a)
@@ -845,7 +849,9 @@ define float @v_test_canonicalize_amdgcn_log(float %a) {
 
 ; GCN-LABEL: {{^}}v_test_canonicalize_amdgcn_exp2:
 ; GCN: s_waitcnt
-; GCN-NEXT: v_exp_f32
+; GCN-NEXT: v_exp_f32_e32 [[V:v[0-9]+]], v0
+; VI-NEXT: v_mul_f32_e32 v0, 1.0, [[V]]
+; GFX9-NEXT: v_max_f32_e32 v0, [[V]], [[V]]
 ; GCN-NEXT: s_setpc_b64
 define float @v_test_canonicalize_amdgcn_exp2(float %a) {
   %log = call float @llvm.amdgcn.exp2.f32(float %a)
