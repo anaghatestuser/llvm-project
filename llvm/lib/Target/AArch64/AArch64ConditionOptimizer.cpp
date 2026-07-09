@@ -55,8 +55,14 @@
 //
 // TODO: maybe handle TBNZ/TBZ the same way as CMP when used instead for "a < 0"
 // TODO: For cross-block:
-//   - handle other conditional instructions (e.g. CSET)
 //   - allow second branching to be anything if it doesn't require adjusting
+//
+// Cross-block optimizeCrossBlock() handles four head/true-successor
+// combinations:
+//   Bcc    (head) + Bcc    (true) -- original case
+//   Select (head) + Bcc    (true) -- head ends with CSEL/CSET/etc.
+//   Bcc    (head) + Select (true) -- true-successor ends with CSEL/CSET/etc.
+//   Select (head) + Select (true) -- both blocks end with a select
 //
 //===----------------------------------------------------------------------===//
 
@@ -136,6 +142,8 @@ private:
   bool tryOptimizePair(CmpCondPair &First, CmpCondPair &Second);
   bool optimizeIntraBlock(MachineBasicBlock &MBB);
   bool optimizeCrossBlock(MachineBasicBlock &HBB);
+  std::pair<MachineInstr *, AArch64CC::CondCode>
+  findSelectConsumer(MachineBasicBlock *MBB);
 };
 
 class AArch64ConditionOptimizerLegacy : public MachineFunctionPass {
@@ -603,7 +611,75 @@ bool AArch64ConditionOptimizerImpl::optimizeIntraBlock(MachineBasicBlock &MBB) {
   return Changed;
 }
 
-// Optimizes CMP+Bcc pairs across two basic blocks in the dominator tree.
+// Finds the last non-branch NZCV-consuming instruction (CSET, CSEL, CSINC,
+// CSINV, CSNEG) before the terminator region of MBB, provided it is the
+// sole consumer of NZCV in that region. Returns {nullptr, Invalid} if:
+//   - no such instruction exists,
+//   - any NZCV interference (read or write) is found between the instruction
+//     and the start of the terminator region, or
+//   - a second NZCV reader exists between the found instruction and the block
+//     entry, which would mean the CMP is shared and cannot be safely adjusted.
+std::pair<MachineInstr *, AArch64CC::CondCode>
+AArch64ConditionOptimizerImpl::findSelectConsumer(MachineBasicBlock *MBB) {
+  MachineInstr *Found = nullptr;
+  AArch64CC::CondCode FoundCC = AArch64CC::Invalid;
+
+  for (MachineInstr &MI : reverse(*MBB)) {
+    // Skip terminators (e.g. an unconditional branch at the end of the block)
+    // and debug instructions, which carry no real semantics.
+    if (MI.isTerminator() || MI.isDebugInstr())
+      continue;
+
+    if (!Found) {
+      // We have not yet found the select. Keep scanning backward.
+
+      // If something writes NZCV before we find a select, the flags at that
+      // point are not from the CMP we are looking for. Stop searching.
+      if (MI.modifiesRegister(AArch64::NZCV, /*TRI=*/nullptr))
+        return {nullptr, AArch64CC::Invalid};
+
+      // findCondCodeUseOperandIdxForBranchOrSelect returns the operand index
+      // of the condition code for any branch or select-family instruction, or
+      // -1 if the instruction does not use a condition code.
+      // We exclude branches because getBccTerminator already handles those;
+      // we only want non-branch conditionals: CSET, CSEL, CSINC, CSINV, CSNEG.
+      int CCOpIdx =
+          AArch64InstrInfo::findCondCodeUseOperandIdxForBranchOrSelect(MI);
+      if (CCOpIdx >= 0 && !MI.isBranch()) {
+        Found = &MI;
+        FoundCC = (AArch64CC::CondCode)(int)MI.getOperand(CCOpIdx).getImm();
+        continue;
+      }
+
+      // Any other instruction that reads NZCV (but is not a select) means the
+      // flags are consumed by something we do not understand. Stop searching.
+      if (MI.readsRegister(AArch64::NZCV, /*TRI=*/nullptr))
+        return {nullptr, AArch64CC::Invalid};
+
+    } else {
+      // We already found a select. Now verify there is no second NZCV reader
+      // between the found select and the CMP. If there is, the CMP feeds two
+      // consumers and cannot be safely adjusted.
+      if (MI.readsRegister(AArch64::NZCV, /*TRI=*/nullptr))
+        return {nullptr, AArch64CC::Invalid};
+
+      if (MI.modifiesRegister(AArch64::NZCV, /*TRI=*/nullptr)) {
+        // A CMP instruction is the flag producer we are looking for; stop
+        // scanning. findAdjustableCmp will locate it from CondMI.
+        if (isCmpInstruction(MI.getOpcode()))
+          break;
+        // Any other NZCV writer means the select is not reading from the CMP
+        // we would find further back.
+        return {nullptr, AArch64CC::Invalid};
+      }
+    }
+  }
+  return {Found, FoundCC};
+}
+
+// Optimizes CMP+conditional pairs across two basic blocks in the dominator
+// tree. The conditional consumer in each block may be a Bcc terminator or a
+// select-family instruction (CSEL/CSET/CSINC/CSINV/CSNEG).
 bool AArch64ConditionOptimizerImpl::optimizeCrossBlock(MachineBasicBlock &HBB) {
   SmallVector<MachineOperand, 4> HeadCondOperands;
   MachineBasicBlock *TBB = nullptr, *FBB = nullptr;
@@ -617,35 +693,71 @@ bool AArch64ConditionOptimizerImpl::optimizeCrossBlock(MachineBasicBlock &HBB) {
   }
 
   SmallVector<MachineOperand, 4> TrueCondOperands;
-  MachineBasicBlock *TBB_TBB = nullptr, *TBB_FBB = nullptr;
-  if (TII->analyzeBranch(*TBB, TBB_TBB, TBB_FBB, TrueCondOperands)) {
-    return false;
+  // analyzeBranch may fail for a select-headed true-successor (no conditional
+  // branch). TrueCondOperands is only needed when TBB ends with a Bcc, and in
+  // that case analyzeBranch will succeed. When it fails we fall through to
+  // findSelectConsumer below. The TBB branch targets are not needed here.
+  MachineBasicBlock *TBBDest = nullptr, *TBBFallthrough = nullptr;
+  bool TBBAnalyzed =
+      !TII->analyzeBranch(*TBB, TBBDest, TBBFallthrough, TrueCondOperands);
+
+  // Find the conditional consumer in the head block.
+  // First try a Bcc terminator (the original path). If the block ends with a
+  // select-family instruction (CSET/CSEL/CSINC/CSINV/CSNEG) instead of a
+  // branch, fall back to findSelectConsumer.
+  MachineInstr *HeadCondMI = getBccTerminator(&HBB);
+  AArch64CC::CondCode HeadCondCode;
+  if (HeadCondMI) {
+    // Block ends with Bcc: extract the condition code from analyzeBranch output.
+    HeadCondCode = parseCondCode(HeadCondOperands);
+    if (HeadCondCode == AArch64CC::CondCode::Invalid)
+      return false;
+  } else {
+    // Block does not end with Bcc: look for a CSET/CSEL/CSINC/CSINV/CSNEG
+    // near the end of the block that reads the flags set by the CMP.
+    auto [SelectMI, SelectCC] = findSelectConsumer(&HBB);
+    if (!SelectMI)
+      return false;
+    HeadCondMI = SelectMI;
+    HeadCondCode = SelectCC;
   }
 
-  MachineInstr *HeadBrMI = getBccTerminator(&HBB);
-  MachineInstr *TrueBrMI = getBccTerminator(TBB);
-  if (!HeadBrMI || !TrueBrMI)
-    return false;
+  // Find the conditional consumer in the true-successor block.
+  // Mirror the same fallback logic used for the head block above:
+  // try a Bcc terminator first, then fall back to a select-family instruction
+  // (CSET/CSEL/CSINC/CSINV/CSNEG) if the block does not end with a branch.
+  MachineInstr *TrueCondMI = getBccTerminator(TBB);
+  AArch64CC::CondCode TrueCondCode;
+  if (TrueCondMI) {
+    // Block ends with Bcc: analyzeBranch must have succeeded to give us
+    // TrueCondOperands.
+    if (!TBBAnalyzed)
+      return false;
+    TrueCondCode = parseCondCode(TrueCondOperands);
+    if (TrueCondCode == AArch64CC::CondCode::Invalid)
+      return false;
+  } else {
+    // Block does not end with Bcc: look for a CSET/CSEL/CSINC/CSINV/CSNEG
+    // near the end of the block that reads the flags set by the CMP.
+    auto [SelectMI, SelectCC] = findSelectConsumer(TBB);
+    if (!SelectMI)
+      return false;
+    TrueCondMI = SelectMI;
+    TrueCondCode = SelectCC;
+  }
 
   // Since we may modify cmps in these blocks, make sure NZCV does not live out.
   if (nzcvLivesOut(&HBB) || nzcvLivesOut(TBB))
     return false;
 
-  // Find the CMPs controlling each branch
-  MachineInstr *HeadCmpMI = findAdjustableCmp(HeadBrMI);
-  MachineInstr *TrueCmpMI = findAdjustableCmp(TrueBrMI);
+  // Find the CMPs controlling each conditional.
+  MachineInstr *HeadCmpMI = findAdjustableCmp(HeadCondMI);
+  MachineInstr *TrueCmpMI = findAdjustableCmp(TrueCondMI);
   if (!HeadCmpMI || !TrueCmpMI)
     return false;
 
   if (!registersMatch(HeadCmpMI, TrueCmpMI))
     return false;
-
-  AArch64CC::CondCode HeadCondCode = parseCondCode(HeadCondOperands);
-  AArch64CC::CondCode TrueCondCode = parseCondCode(TrueCondOperands);
-  if (HeadCondCode == AArch64CC::CondCode::Invalid ||
-      TrueCondCode == AArch64CC::CondCode::Invalid) {
-    return false;
-  }
 
   LLVM_DEBUG(dbgs() << "Checking cross-block pair: "
                     << AArch64CC::getCondCodeName(HeadCondCode) << " #"
@@ -653,8 +765,8 @@ bool AArch64ConditionOptimizerImpl::optimizeCrossBlock(MachineBasicBlock &HBB) {
                     << AArch64CC::getCondCodeName(TrueCondCode) << " #"
                     << TrueCmpMI->getOperand(2).getImm() << '\n');
 
-  CmpCondPair Head{HeadCmpMI, HeadBrMI, HeadCondCode};
-  CmpCondPair True{TrueCmpMI, TrueBrMI, TrueCondCode};
+  CmpCondPair Head{HeadCmpMI, HeadCondMI, HeadCondCode};
+  CmpCondPair True{TrueCmpMI, TrueCondMI, TrueCondCode};
 
   return tryOptimizePair(Head, True);
 }
