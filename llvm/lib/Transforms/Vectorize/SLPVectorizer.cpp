@@ -224,7 +224,9 @@ static cl::opt<bool>
 static cl::opt<bool> EnableMaskedStores(
     "slp-enable-masked-stores", cl::init(true), cl::Hidden,
     cl::desc("Enable vectorization of non-consecutive stores as a single "
-             "masked store, when the target supports masked stores."));
+             "masked store, or of a non-power-of-2 consecutive run as a "
+             "masked store into the next legal width, when the target "
+             "supports masked stores and it is profitable to do so."));
 
 static cl::opt<bool>
     DisableTreeReorder("slp-disable-tree-reorder", cl::init(false), cl::Hidden,
@@ -241,7 +243,7 @@ static cl::opt<bool>
                 cl::desc("Display the SLP trees with Graphviz"));
 
 static cl::opt<bool> VectorizeNonPowerOf2(
-    "slp-vectorize-non-power-of-2", cl::init(false), cl::Hidden,
+    "slp-vectorize-non-power-of-2", cl::init(true), cl::Hidden,
     cl::desc("Try to vectorize with non-power-of-2 number of elements."));
 
 static cl::opt<bool> ForcePostProcessStoresOperands(
@@ -258,11 +260,19 @@ static cl::opt<bool> VectorizePoorThroughput(
     cl::desc("Use poor-throughput instructions (e.g. fdiv, frem, fsqrt) as "
              "standalone vectorization seeds."));
 
+static constexpr unsigned SmallProfitableNonPowerOf2 = 5;
+static constexpr unsigned SmallestNonPowerOf2 = 3;
+
 /// True when \p slp-vectorize-non-power-of-2 is enabled and \p NumElts is a
-/// supported non-power-of-2 width: \p NumElts + 1 must be a power of two
-/// (e.g. 3 or 7 lanes, i.e. almost a full power-of-2 register).
-static bool isAllowedNonPowerOf2VF(unsigned NumElts) {
-  return VectorizeNonPowerOf2 && has_single_bit(NumElts + 1);
+/// supported non-power-of-2 width. The width is supported if \p NumElts is not
+/// a power of two and either it is small (<= 5, e.g. 3 or 5 lanes), or
+/// \p NumElts - 1 is also not a power of two (e.g. 6, 7, 10..15 lanes), or
+/// the elements being vectorized are themselves vectors (REVEC).
+static bool isAllowedNonPowerOf2VF(unsigned NumElts, bool IsVectorElement) {
+  return VectorizeNonPowerOf2 && !has_single_bit(NumElts) &&
+         ((SLPReVec && IsVectorElement) ||
+          NumElts <= SmallProfitableNonPowerOf2 ||
+          !has_single_bit(NumElts - 1));
 }
 
 /// Enables vectorization of copyable elements.
@@ -1551,7 +1561,7 @@ public:
     assert(valid() && "InstructionsState is invalid.");
     if (isCopyableElement(V))
       return false;
-    auto *ExpandingOp = dyn_cast<Instruction>(V);
+    auto *ExpandingOp = dyn_cast<BinaryOperator>(V);
     if (!ExpandingOp)
       return false;
     auto CheckForTransformedOpcode = [](const Instruction *RefOp,
@@ -3968,6 +3978,30 @@ public:
     AnalyzedReductionsRoots.clear();
     AnalyzedReductionVals.clear();
     AnalyzedMinBWVals.clear();
+  }
+  /// Returns the subset of \p VL currently flagged as analyzed for minimal
+  /// bitwidth (see AnalyzedMinBWVals), see restrictAnalyzedMinBWVals().
+  SmallVector<Value *> getAnalyzedMinBWVals(ArrayRef<Value *> VL) const {
+    SmallVector<Value *> Res;
+    for (Value *V : VL)
+      if (AnalyzedMinBWVals.contains(V))
+        Res.push_back(V);
+    return Res;
+  }
+  /// Clears the minimal-bitwidth-analyzed flag (see AnalyzedMinBWVals) for
+  /// every value in \p VL except those listed in \p Keep. Used to undo the
+  /// bookkeeping a speculative, later-rejected buildTree/
+  /// computeMinimumValueSizes attempt performed for its own top-level
+  /// candidates \p VL (e.g. probing a non-power-of-2 reduction width), so a
+  /// subsequent, differently-shaped attempt within the same reduction
+  /// search is not blocked from analyzing them. Values in \p VL that were
+  /// already flagged before the speculative attempt (passed in \p Keep)
+  /// are left untouched, since that flag was not set by this attempt.
+  void restrictAnalyzedMinBWVals(ArrayRef<Value *> VL, ArrayRef<Value *> Keep) {
+    SmallPtrSet<Value *, 8> KeepSet(llvm::from_range, Keep);
+    for (Value *V : VL)
+      if (!KeepSet.contains(V))
+        AnalyzedMinBWVals.erase(V);
   }
   /// Checks if the given value is gathered in one of the nodes.
   bool isAnyGathered(const SmallDenseSet<Value *> &Vals) const {
@@ -7529,6 +7563,47 @@ isMaskedLoadCompress(ArrayRef<Value *> VL, ArrayRef<Value *> PointerOps,
                               CompressMask, LoadVecTy);
 }
 
+/// Checks if a consecutive run of \p NumElts stores of \p ScalarTy can be
+/// lowered as a single masked store into the next full/legal vector width,
+/// with the padding lanes masked off; this can be cheaper than a direct
+/// odd-width vector store. On success \p StoreVecTy is the padded vector type
+/// and \p ReuseShuffleIndices places each stored value at its lane, poison in
+/// the padding.
+static bool isMaskedStoreExpand(unsigned NumElts, Type *ScalarTy,
+                                ArrayRef<unsigned> Order, unsigned AS,
+                                const TargetTransformInfo &TTI,
+                                Align CommonAlignment,
+                                SmallVectorImpl<int> &ReuseShuffleIndices,
+                                FixedVectorType *&StoreVecTy) {
+  if (has_single_bit(NumElts) ||
+      (!ScalarTy->isIntOrPtrTy() && !ScalarTy->isFloatingPointTy()))
+    return false;
+  const unsigned PaddedElts =
+      getFullVectorNumberOfElements(TTI, ScalarTy, NumElts);
+  if (PaddedElts <= NumElts)
+    return false;
+  auto *PaddedVecTy =
+      cast<FixedVectorType>(getWidenedType(ScalarTy, PaddedElts));
+  if (!TTI.isLegalMaskedStore(PaddedVecTy, CommonAlignment, AS,
+                              TTI::ConstantMask))
+    return false;
+  constexpr TTI::TargetCostKind CostKind = TTI::TCK_RecipThroughput;
+  InstructionCost DirectCost =
+      TTI.getMemoryOpCost(Instruction::Store, getWidenedType(ScalarTy, NumElts),
+                          CommonAlignment, AS, CostKind);
+  InstructionCost ExpandCost = TTI.getMemIntrinsicInstrCost(
+      MemIntrinsicCostAttributes(Intrinsic::masked_store, PaddedVecTy,
+                                 CommonAlignment, AS),
+      CostKind);
+  if (ExpandCost > DirectCost)
+    return false;
+  StoreVecTy = PaddedVecTy;
+  ReuseShuffleIndices.assign(PaddedElts, PoisonMaskElem);
+  for (unsigned I : seq<unsigned>(NumElts))
+    ReuseShuffleIndices[I] = static_cast<int>(Order.empty() ? I : Order[I]);
+  return true;
+}
+
 /// Checks if the stores \p VL with pointers \p PointerOps can be lowered as a
 /// single masked store. On success \p StoreVecTy is the widened store type and
 /// \p ReuseShuffleIndices is the expand mask that places each stored value at
@@ -8877,6 +8952,12 @@ bool BoUpSLP::isProfitableToReorder() const {
   constexpr unsigned TinyTree = 10;
   constexpr unsigned PhiOpsLimit = 12;
   constexpr unsigned GatherLoadsLimit = 2;
+  // Do not reorder splat stores.
+  if (VectorizableTree.size() == 2 &&
+      VectorizableTree.front()->State == TreeEntry::Vectorize &&
+      VectorizableTree.front()->getOpcode() == Instruction::Store &&
+      isSplat(VectorizableTree.back()->Scalars))
+    return false;
   if (VectorizableTree.size() <= TinyTree)
     return true;
   if (VectorizableTree.front()->hasState() &&
@@ -10264,14 +10345,21 @@ void BoUpSLP::tryToVectorizeGatheredLoads(
     SmallVector<std::pair<ArrayRef<Value *>, LoadsState>> Results;
     unsigned StartIdx = 0;
     SmallVector<int> CandidateVFs;
-    if (isAllowedNonPowerOf2VF(MaxVF))
-      CandidateVFs.push_back(MaxVF);
+    const bool IsVectorElement = isa<FixedVectorType>(Loads.front()->getType());
+    if (isAllowedNonPowerOf2VF(MaxVF, IsVectorElement)) {
+      const unsigned FullVectorNumElements = getFullVectorNumberOfElements(
+          *TTI, Loads.front()->getType(), MaxVF - 1);
+      if (MaxVF >= SmallestNonPowerOf2 && FullVectorNumElements != MaxVF - 1)
+        CandidateVFs.push_back(MaxVF);
+    }
     for (int NumElts = getFloorFullVectorNumberOfElements(
              *TTI, Loads.front()->getType(), MaxVF);
          NumElts > 1; NumElts = getFloorFullVectorNumberOfElements(
                           *TTI, Loads.front()->getType(), NumElts - 1)) {
       CandidateVFs.push_back(NumElts);
-      if (VectorizeNonPowerOf2 && NumElts > 2)
+      // Filter NumElts - 1 through isAllowedNonPowerOf2VF too, otherwise
+      // widths like 9 (from NumElts == 10) get probed for nothing.
+      if (NumElts > 2 && isAllowedNonPowerOf2VF(NumElts - 1, IsVectorElement))
         CandidateVFs.push_back(NumElts - 1);
     }
 
@@ -11431,8 +11519,22 @@ BoUpSLP::TreeEntry::EntryState BoUpSLP::getScalarsVectorizationState(
       std::optional<int64_t> Dist =
           getPointersDiff(ScalarTy, Ptr0, ScalarTy, PtrN, *DL, *SE);
       // Check that the sorted pointer operands are consecutive.
-      if (static_cast<uint64_t>(*Dist) == VL.size() - 1)
+      if (static_cast<uint64_t>(*Dist) == VL.size() - 1) {
+        // A non-power-of-2 run is sometimes cheaper to store as a masked
+        // store into the next full/legal vector width (padding lanes are
+        // simply masked off) than as a direct odd-width vector store; see
+        // isMaskedStoreExpand.
+        FixedVectorType *PaddedVecTy = nullptr;
+        if (EnableMaskedStores &&
+            isMaskedStoreExpand(VL.size(), ScalarTy, CurrentOrder,
+                                cast<StoreInst>(VL0)->getPointerAddressSpace(),
+                                *TTI, CommonAlignment, ReuseShuffleIndices,
+                                PaddedVecTy)) {
+          SPtrInfo.Ty = PaddedVecTy;
+          return TreeEntry::ExpandVectorize;
+        }
         return TreeEntry::Vectorize;
+      }
       if (EnableStridedStores &&
           analyzeConstantStrideCandidate(PointerOps, ScalarTy, CommonAlignment,
                                          CurrentOrder, *Dist, Ptr0, SPtrInfo))
@@ -28044,7 +28146,8 @@ SLPVectorizerPass::vectorizeStoreChain(ArrayRef<Value *> Chain, BoUpSLP &R,
           VF) ||
       VF < 2 || VF < MinVF) {
     // Check if vectorizing with a non-power-of-2 VF should be considered; see
-    // isAllowedNonPowerOf2VF for supported widths.
+    // isAllowedNonPowerOf2VF. Keep the legacy VF + 1 == MinVF exception so
+    // chains one short of a power-of-two MinVF stay reachable.
     if (!VectorizeNonPowerOf2 || (VF < MinVF && VF + 1 != MinVF))
       return false;
   }
@@ -28061,9 +28164,11 @@ SLPVectorizerPass::vectorizeStoreChain(ArrayRef<Value *> Chain, BoUpSLP &R,
       Analysis.buildInstructionsState(ValOps.getArrayRef(), R);
   if (all_of(ValOps, IsaPred<Instruction>) && ValOps.size() > 1) {
     DenseSet<Value *> Stores(Chain.begin(), Chain.end());
-    bool IsAllowedSize = hasFullVectorsOrPowerOf2(
-                             *TTI, ValOps.front()->getType(), ValOps.size()) ||
-                         isAllowedNonPowerOf2VF(ValOps.size());
+    bool IsAllowedSize =
+        hasFullVectorsOrPowerOf2(*TTI, ValOps.front()->getType(),
+                                 ValOps.size()) ||
+        isAllowedNonPowerOf2VF(ValOps.size(),
+                               isa<FixedVectorType>(ValOps.front()->getType()));
     if ((!IsAllowedSize && S && S.getOpcode() != Instruction::Load &&
          (!S.getMainOp()->isSafeToRemove() ||
           any_of(ValOps.getArrayRef(),
@@ -28142,7 +28247,8 @@ public:
   bool initializeContext(
       BoUpSLP &R, const DataLayout &DL, const TargetTransformInfo &TTI,
       DenseSet<std::tuple<Value *, Value *, Value *, Value *, unsigned>>
-          &Visited);
+          &Visited,
+      bool SingleContext);
   /// Get the current VF
   std::optional<unsigned> getCurrentVF() const;
   /// Return the maximum VF for the context
@@ -28294,8 +28400,8 @@ void StoreChainContext::markRangeVectorized(unsigned StartIdx, unsigned Length,
 
 bool StoreChainContext::initializeContext(
     BoUpSLP &R, const DataLayout &DL, const TargetTransformInfo &TTI,
-    DenseSet<std::tuple<Value *, Value *, Value *, Value *, unsigned>>
-        &Visited) {
+    DenseSet<std::tuple<Value *, Value *, Value *, Value *, unsigned>> &Visited,
+    bool SingleContext) {
   if (!Visited
            .insert({Operands.front(),
                     cast<StoreInst>(Operands.front())->getValueOperand(),
@@ -28342,10 +28448,27 @@ bool StoreChainContext::initializeContext(
   }
 
   // First try a supported non-power-of-2 VF (see isAllowedNonPowerOf2VF).
+  // Require CandVF < MaxVF so that when -slp-max-vf is set to a non-power-of-2
+  // value, MaxVF itself is handled by the regular descending loop below instead
+  // of being pushed as a duplicate NonPowerOf2VF entry.
   unsigned NonPowerOf2VF = 0;
   unsigned CandVF = std::clamp<unsigned>(Operands.size(), MinVF, MaxVF);
-  if (isAllowedNonPowerOf2VF(CandVF)) {
+  if (CandVF < MaxVF &&
+      isAllowedNonPowerOf2VF(CandVF, isa<FixedVectorType>(StoreTy))) {
     NonPowerOf2VF = CandVF;
+    // Skip potentially non-profitable small non-power-of-2 trees.
+    if (!::isValidElementType(StoreTy)) {
+      NonPowerOf2VF = 0;
+    } else {
+      Type *VecTy = ::getWidenedType(StoreTy, NonPowerOf2VF);
+      if (!SingleContext && CandVF == SmallestNonPowerOf2 &&
+          TTI.getMemoryOpCost(Instruction::Store, VecTy, Store->getAlign(),
+                              Store->getPointerAddressSpace()) >=
+              CandVF * TTI.getMemoryOpCost(Instruction::Store, StoreTy,
+                                           Store->getAlign(),
+                                           Store->getPointerAddressSpace()))
+        NonPowerOf2VF = 0;
+    }
     assert(NonPowerOf2VF != MaxVF &&
            "Non-power-of-2 VF should not be equal to MaxVF");
   }
@@ -28360,8 +28483,9 @@ bool StoreChainContext::initializeContext(
     return false;
   }
 
-  for (unsigned VF = std::max(MaxVF, NonPowerOf2VF); VF >= MinVF;
-       VF = divideCeil(VF, 2))
+  if (NonPowerOf2VF > 0)
+    CandidateVFs.push(NonPowerOf2VF);
+  for (unsigned VF = MaxVF; VF >= MinVF; VF = divideCeil(VF, 2))
     CandidateVFs.push(VF);
 
   End = Operands.size();
@@ -28766,7 +28890,8 @@ bool SLPVectorizerPass::vectorizeStores(
   auto ActuallyVectorizeContexts = [&]() {
     unsigned GlobalMaxVF = 0;
     for (auto &CtxPtr : AllContexts)
-      if (CtxPtr->initializeContext(R, *DL, *TTI, Visited))
+      if (CtxPtr->initializeContext(R, *DL, *TTI, Visited,
+                                    AllContexts.size() == 1))
         GlobalMaxVF = std::max(GlobalMaxVF, CtxPtr->getMaxVF());
       else
         CtxPtr.reset();
@@ -29883,14 +30008,13 @@ public:
     // If there are a sufficient number of reduction values, reduce
     // to a nearby power-of-2. We can safely generate oversized
     // vectors and rely on the backend to split them to legal sizes.
-    if (unsigned NumReducedVals =
-            accumulate(ReducedVals, 0,
-                       [](unsigned Num, ArrayRef<Value *> Vals) -> unsigned {
-                         if (!isGoodForReduction(Vals))
-                           return Num;
-                         return Num + Vals.size();
-                       });
-        NumReducedVals < ReductionLimit &&
+    unsigned NumReducedVals = accumulate(
+        ReducedVals, 0, [](unsigned Num, ArrayRef<Value *> Vals) -> unsigned {
+          if (!isGoodForReduction(Vals))
+            return Num;
+          return Num + Vals.size();
+        });
+    if (NumReducedVals < ReductionLimit &&
         all_of(
             ReducedVals,
             [](ArrayRef<Value *> RedV) {
@@ -29901,6 +30025,18 @@ public:
           V.analyzedReductionRoot(cast<Instruction>(RdxOp));
       return nullptr;
     }
+    // Skip 3-element reductions with zext/sext(load) patterns, as they are
+    // unlikely to be vectorized and may cause compile time regressions.
+    if (VectorizeNonPowerOf2 && NumReducedVals == SmallestNonPowerOf2 &&
+        any_of(ReducedVals, [TTI = TTI](ArrayRef<Value *> Vals) {
+          return Vals.size() > 2 && all_of(Vals, [TTI = TTI](Value *V) {
+                   Value *L;
+                   return match(V, m_ZExtOrSExt(m_Load(m_Value(L)))) &&
+                          TTI->getInstructionCost(
+                              cast<User>(V), TTI::TCK_RecipThroughput) == 0;
+                 });
+        }))
+      return nullptr;
 
     IRBuilder<TargetFolder> Builder(ReductionRoot->getContext(),
                                     TargetFolder(DL));
@@ -30004,6 +30140,8 @@ public:
     // Try merge consecutive reduced values into a single vectorizable group and
     // check, if they can be vectorized as copyables.
     const bool TwoGroupsOnly = ReducedVals.size() == 2;
+    const bool LastOfTwoGroupsIsSingle =
+        TwoGroupsOnly && ReducedVals.back().size() == 1;
     const bool TwoGroupsOfSameSmallSize =
         TwoGroupsOnly &&
         ReducedVals.front().size() == ReducedVals.back().size() &&
@@ -30237,8 +30375,56 @@ public:
           ReduxWidth = bit_floor(ReduxWidth);
         return ReduxWidth;
       };
-      if (!isAllowedNonPowerOf2VF(ReduxWidth))
-        ReduxWidth = GetVectorFactor(ReduxWidth);
+      const unsigned FullRegReduxWidth = GetVectorFactor(ReduxWidth);
+      bool AllowNoPowerOf2 = false;
+      if (isAllowedNonPowerOf2VF(
+              ReduxWidth,
+              isa<FixedVectorType>(Candidates.front()->getType()))) {
+        // Refuse a 5-wide copyable-merged reduction (4 elements plus a
+        // trailing value) when the trailing value's operands do not match
+        // any candidate in the full-register portion: a 4-wide vector plus
+        // scalar tail is cheaper then. Check all candidates, not just
+        // getMainOp(), since copyable members can differ structurally.
+        auto LoneValueMismatchesMainOpOperands = [&]() {
+          Value *LastVal = ReducedVals.back().back();
+          auto CandSlice = ArrayRef(Candidates).take_front(FullRegReduxWidth);
+          if (!isa<Instruction>(LastVal)) {
+            // Trailing value is not an instruction; mismatch when the group
+            // uses instruction-typed operands (pattern would be heterogeneous).
+            return any_of(CandSlice, [](Value *Cand) {
+              auto *I = dyn_cast<Instruction>(Cand);
+              return I && any_of(I->operand_values(), IsaPred<Instruction>);
+            });
+          }
+          unsigned LastOpcode = cast<Instruction>(LastVal)->getOpcode();
+          // Mismatch when no candidate in the full-register portion uses an
+          // operand whose opcode matches the trailing value's opcode.
+          return none_of(CandSlice, [LastOpcode](Value *Cand) {
+            auto *I = dyn_cast<Instruction>(Cand);
+            return I && any_of(I->operand_values(), [LastOpcode](Value *Op) {
+                     auto *OpInst = dyn_cast<Instruction>(Op);
+                     return OpInst && OpInst->getOpcode() == LastOpcode;
+                   });
+          });
+        };
+        if (ReduxWidth == ReductionLimit) {
+          AllowNoPowerOf2 = true;
+        } else if (ReduxWidth == SmallProfitableNonPowerOf2 && TwoGroupsOnly &&
+                   LastOfTwoGroupsIsSingle && S &&
+                   S.areInstructionsWithCopyableElements() &&
+                   LoneValueMismatchesMainOpOperands()) {
+          AllowNoPowerOf2 = false;
+        } else if (S && !S.isAltShuffle()) {
+          AllowNoPowerOf2 = true;
+        } else {
+          InstructionsState OpS =
+              getSameOpcode(ArrayRef(Candidates).slice(FullRegReduxWidth), TLI);
+          if (!OpS || OpS.isAltShuffle())
+            AllowNoPowerOf2 = true;
+        }
+      }
+      if (!AllowNoPowerOf2)
+        ReduxWidth = FullRegReduxWidth;
       ReduxWidth = std::min(ReduxWidth, MaxElts);
 
       unsigned Start = 0;
@@ -30341,6 +30527,12 @@ public:
           }
         }
         V.transformNodes();
+        // This width/position is speculative: it may be rejected below on
+        // cost, in which case computeMinimumValueSizes() must not leave
+        // behind bookkeeping for VL that would suppress minimal-bitwidth
+        // analysis for a later, differently-shaped attempt over
+        // overlapping values (see restrictAnalyzedMinBWVals()).
+        SmallVector<Value *> AnalyzedMinBWValsInVL = V.getAnalyzedMinBWVals(VL);
         V.computeMinimumValueSizes();
         InstructionCost TreeCost = V.calculateTreeCostAndTrimNonProfitable(VL);
 
@@ -30394,9 +30586,12 @@ public:
             V.getTreeCost(TreeCost, VL, ReductionCost, InsertPt);
         LLVM_DEBUG(dbgs() << "SLP: Found cost = " << Cost
                           << " for reduction\n");
-        if (!Cost.isValid())
+        if (!Cost.isValid()) {
+          V.restrictAnalyzedMinBWVals(VL, AnalyzedMinBWValsInVL);
           break;
+        }
         if (Cost >= -SLPCostThreshold) {
+          V.restrictAnalyzedMinBWVals(VL, AnalyzedMinBWValsInVL);
           V.getORE()->emit([&]() {
             return OptimizationRemarkMissed(SV_NAME, "HorSLPNotBeneficial",
                                             ReducedValsToOps.at(VL[0]).front())
@@ -30801,6 +30996,12 @@ public:
       }
 
       V.transformNodes();
+      // This window is speculative: it may be rejected below on cost, in
+      // which case computeMinimumValueSizes() must not leave behind
+      // bookkeeping for VL that would suppress minimal-bitwidth analysis
+      // for a later, differently-sized window over overlapping values
+      // (see restrictAnalyzedMinBWVals()).
+      SmallVector<Value *> AnalyzedMinBWValsInVL = V.getAnalyzedMinBWVals(VL);
       V.computeMinimumValueSizes();
       InstructionCost TreeCost =
           V.calculateTreeCostAndTrimNonProfitable(VL, RdxRootInst);
@@ -30815,6 +31016,7 @@ public:
                         << " for ordered reduction\n");
       if (Cost > -SLPCostThreshold/* ||
           (Cost == -SLPCostThreshold && V.getTreeSize() > 1)*/) {
+        V.restrictAnalyzedMinBWVals(VL, AnalyzedMinBWValsInVL);
         if (Cost.isValid())
           V.getORE()->emit([&]() {
             return OptimizationRemarkMissed(SV_NAME, "HorSLPNotBeneficial",
@@ -30850,7 +31052,10 @@ public:
     // try front-anchored [0, W) then back-anchored [N-W, N).
     unsigned N = Candidates.size();
     ReduxWidth = N;
-    if (!VectorizeNonPowerOf2 || !has_single_bit(ReduxWidth + 1))
+    // Mirror the associative-reduction width policy (isAllowedNonPowerOf2VF)
+    // so ordered reductions do not floor widths the associative path keeps.
+    if (!isAllowedNonPowerOf2VF(
+            ReduxWidth, isa<FixedVectorType>(Candidates.front()->getType())))
       ReduxWidth = GetVectorFactor(ReduxWidth);
     ReduxWidth = std::min(ReduxWidth, MaxElts);
 
@@ -31957,8 +32162,14 @@ bool SLPVectorizerPass::tryToVectorize(
   // Vectorize in current basic block only.
   auto *Op0 = dyn_cast<Instruction>(I->getOperand(0));
   auto *Op1 = dyn_cast<Instruction>(I->getOperand(1));
+  // A duplicate or load/extractvalue operand rarely makes a profitable pair;
+  // skip it unless a negative cost threshold forces non-profitable
+  // vectorization.
   if (!Op0 || !Op1 || Op0->getParent() != P || Op1->getParent() != P ||
-      R.isDeleted(Op0) || R.isDeleted(Op1))
+      R.isDeleted(Op0) || R.isDeleted(Op1) ||
+      ((Op0 == Op1 || isa<LoadInst, ExtractValueInst>(Op0) ||
+        isa<LoadInst, ExtractValueInst>(Op1)) &&
+       SLPCostThreshold >= 0))
     return false;
 
   // First collect all possible candidates
