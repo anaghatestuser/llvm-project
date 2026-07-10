@@ -124,18 +124,21 @@ Emitting diagnostics
 ====================
 
 A plugin emits diagnostics through the ``DiagnosticsEngine`` obtained from the
-``CompilerInstance``. Passing a warning-group name to ``getCustomDiagID`` puts
-the diagnostic in that group, so users can control it with ``-W`` flags exactly
-like a built-in warning. By convention a plugin's group is named
+``CompilerInstance``. Calling ``getCustomPluginDiagID`` with the plugin's own
+name places the diagnostic in that plugin's warning group, so users can control
+it with ``-W`` flags exactly like a built-in warning. The group is named
 ``<plugin>-plugin`` (for the plugin registered under ``<plugin>``); clang
-registers that group for every loaded plugin.
+registers that group for every loaded plugin. Deriving the group from the
+plugin's name keeps every plugin in its own namespace, so two plugins can never
+collide on a group and a plugin diagnostic is never left in a name no ``-W`` flag
+reaches.
 
 .. code-block:: c++
 
   DiagnosticsEngine &D = CI.getDiagnostics();
-  unsigned ID = D.getCustomDiagID(
+  unsigned ID = D.getCustomPluginDiagID(
       DiagnosticsEngine::Warning, "my plugin found something odd about '%0'",
-      "print-fns-plugin");
+      "print-fns");
   D.Report(Loc, ID) << Name;
 
 The warning is on by default, prints ``[-Wprint-fns-plugin]`` so users can see
@@ -151,11 +154,17 @@ built-in remark, and is opted into with ``-R<group>``; ``-W`` flags do not
 affect it. An error keeps its severity regardless of any group flag, so a
 ``-Wno-<group>`` can never silence a grouped error.
 
-A plugin may further split its diagnostics into subgroups named
+A plugin may further split its diagnostics into subgroups by passing a subgroup
+name as the final argument to ``getCustomPluginDiagID``, producing
 ``<plugin>-plugin-<subgroup>``; each subgroup is controlled by its own name, by
-the ``<plugin>-plugin`` group, and by the ``-Wplugin`` umbrella. A
-``-W<plugin>-plugin`` flag that no loaded plugin claims is reported as an unknown
-warning option once all plugins have loaded, so misspellings are still caught.
+the ``<plugin>-plugin`` group, and by the ``-Wplugin`` umbrella, with the most
+specific flag winning. A ``-W<plugin>-plugin`` flag that no loaded plugin claims
+is reported as an unknown warning option once all plugins have loaded, so
+misspellings are still caught.
+
+Plugin diagnostics live in their own ``<plugin>-plugin`` namespace under
+``-Wplugin``; a plugin cannot add a diagnostic to a built-in compiler group such
+as ``-Wconversion``.
 
 Putting it all together
 =======================

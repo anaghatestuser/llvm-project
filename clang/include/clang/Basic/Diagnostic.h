@@ -908,25 +908,31 @@ public:
   /// and mapped to a unique DiagID.
   template <unsigned N>
   // A diagnostic created here belongs to no diagnostic group, so users cannot
-  // control it with -W flags. Prefer the overload below that takes a group
-  // name whenever the diagnostic should be user-controllable; uses of this
-  // ungrouped form in Clang should only ever be reduced, not increased.
-  // [[deprecated("Pass a group name, or use a CustomDiagDesc instead of a "
+  // control it with -W flags. Prefer getCustomPluginDiagID below whenever the
+  // diagnostic should be user-controllable; uses of this ungrouped form in
+  // Clang should only ever be reduced, not increased.
+  // [[deprecated("Use getCustomPluginDiagID, or a CustomDiagDesc instead of a "
   //              "Level")]]
   unsigned getCustomDiagID(Level L, const char (&FormatString)[N]) {
     return Diags->getCustomDiagID((DiagnosticIDs::Level)L,
                                   StringRef(FormatString, N - 1));
   }
 
-  /// Compute the diagnostic ID for a plugin diagnostic in the runtime warning
-  /// group \p Group (by convention "<plugin>-plugin"). Unlike the overload
-  /// above, the diagnostic can be controlled by the user with -W<group> /
-  /// -Wno-<group> / -Werror=<group>, like a built-in warning.
+  /// Compute the diagnostic ID for a plugin diagnostic placed in the plugin's
+  /// own warning group "<PluginName>-plugin" (or the subgroup
+  /// "<PluginName>-plugin-<Subgroup>" when \p Subgroup is given). Unlike the
+  /// ungrouped overload above, the diagnostic can be controlled by the user
+  /// with -W<group> / -Wno-<group> / -Werror=<group> (and -R<group> for a
+  /// remark) and the -Wplugin umbrella, like a built-in warning. Deriving the
+  /// group from the plugin's own name keeps each plugin in its own namespace,
+  /// so two plugins cannot collide on a group.
   template <unsigned N>
-  unsigned getCustomDiagID(Level L, const char (&FormatString)[N],
-                           StringRef Group) {
-    return Diags->getCustomDiagID((DiagnosticIDs::Level)L,
-                                  StringRef(FormatString, N - 1), Group);
+  unsigned getCustomPluginDiagID(Level L, const char (&FormatString)[N],
+                                 StringRef PluginName,
+                                 StringRef Subgroup = {}) {
+    return Diags->getCustomPluginDiagID((DiagnosticIDs::Level)L,
+                                        StringRef(FormatString, N - 1),
+                                        PluginName, Subgroup);
   }
 
   /// Converts a diagnostic argument (as an intptr_t) into the string

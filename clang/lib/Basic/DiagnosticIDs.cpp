@@ -484,6 +484,48 @@ unsigned DiagnosticIDs::getCustomDiagID(CustomDiagDesc Diag) {
   return ID;
 }
 
+unsigned DiagnosticIDs::getCustomPluginDiagID(Level Level, StringRef Message,
+                                              StringRef PluginName,
+                                              StringRef Subgroup) {
+  unsigned Class = CLASS_WARNING;
+  diag::Severity Sev = diag::Severity::Warning;
+  switch (Level) {
+  case DiagnosticIDs::Level::Ignored:
+    Sev = diag::Severity::Ignored;
+    break;
+  case DiagnosticIDs::Level::Note:
+    Sev = diag::Severity::Fatal;
+    Class = CLASS_NOTE;
+    break;
+  case DiagnosticIDs::Level::Remark:
+    Sev = diag::Severity::Remark;
+    Class = CLASS_REMARK;
+    break;
+  case DiagnosticIDs::Level::Warning:
+    Sev = diag::Severity::Warning;
+    break;
+  case DiagnosticIDs::Level::Error:
+    Sev = diag::Severity::Error;
+    Class = CLASS_ERROR;
+    break;
+  case DiagnosticIDs::Level::Fatal:
+    Sev = diag::Severity::Fatal;
+    Class = CLASS_ERROR;
+    break;
+  }
+  // The group is always the plugin's own "<plugin>-plugin[-<sub>]" namespace,
+  // never a built-in (static) group: plugin diagnostics are controlled under
+  // -Wplugin and deliberately cannot extend compiler groups like -Wconversion.
+  std::string Group = (Twine(PluginName) + "-plugin").str();
+  if (!Subgroup.empty())
+    Group = (Twine(Group) + "-" + Subgroup).str();
+  return getCustomDiagID(CustomDiagDesc(Sev, std::string(Message), Class,
+                                        /*ShowInSystemHeader=*/false,
+                                        /*ShowInSystemMacro=*/false,
+                                        /*Group=*/std::nullopt,
+                                        std::move(Group)));
+}
+
 bool DiagnosticIDs::isWarningOrExtension(unsigned DiagID) const {
   return DiagID < diag::DIAG_UPPER_LIMIT
              ? getDiagClass(DiagID) != CLASS_ERROR
