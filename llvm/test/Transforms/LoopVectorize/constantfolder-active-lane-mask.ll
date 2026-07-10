@@ -14,11 +14,9 @@ define i16 @foldable_fixed_not_scalable(i32 %x) {
 ; FIXED-NEXT:    [[TMP1:%.*]] = mul <4 x i16> <i16 0, i16 1, i16 2, i16 3>, [[BROADCAST_SPLAT]]
 ; FIXED-NEXT:    br label %[[VECTOR_BODY:.*]]
 ; FIXED:       [[VECTOR_BODY]]:
-; FIXED-NEXT:    [[ACTIVE_LANE_MASK:%.*]] = call <4 x i1> @llvm.get.active.lane.mask.v4i1.i64(i64 0, i64 2)
 ; FIXED-NEXT:    br label %[[MIDDLE_BLOCK:.*]]
 ; FIXED:       [[MIDDLE_BLOCK]]:
-; FIXED-NEXT:    [[TMP2:%.*]] = xor <4 x i1> [[ACTIVE_LANE_MASK]], splat (i1 true)
-; FIXED-NEXT:    [[FIRST_INACTIVE_LANE:%.*]] = call i64 @llvm.experimental.cttz.elts.i64.v4i1(<4 x i1> [[TMP2]], i1 false)
+; FIXED-NEXT:    [[FIRST_INACTIVE_LANE:%.*]] = call i64 @llvm.experimental.cttz.elts.i64.v4i1(<4 x i1> splat (i1 true), i1 false)
 ; FIXED-NEXT:    [[LAST_ACTIVE_LANE:%.*]] = sub i64 [[FIRST_INACTIVE_LANE]], 1
 ; FIXED-NEXT:    [[TMP3:%.*]] = extractelement <4 x i16> [[TMP1]], i64 [[LAST_ACTIVE_LANE]]
 ; FIXED-NEXT:    br label %[[EXIT:.*]]
