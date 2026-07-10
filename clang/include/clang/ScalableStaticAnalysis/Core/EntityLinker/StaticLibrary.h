@@ -17,9 +17,11 @@
 
 #include "clang/ScalableStaticAnalysis/Core/EntityLinker/TUSummaryEncoding.h"
 #include "clang/ScalableStaticAnalysis/Core/Model/BuildNamespace.h"
+#include "llvm/Support/Error.h"
 #include "llvm/TargetParser/Triple.h"
 #include <memory>
 #include <set>
+#include <vector>
 
 namespace clang::ssaf {
 
@@ -35,9 +37,9 @@ namespace clang::ssaf {
 /// expressed as a fat wrapper around per-architecture StaticLibrary
 /// instances rather than as a single mixed-architecture library.
 ///
-/// Members are stored as encoded TUSummaryEncoding objects: the archiver
-/// tool never decodes per-entity payloads, and the linker consumes them
-/// as-is during its selective inclusion pass.
+/// Members are stored as encoded TUSummaryEncoding objects: the
+/// static-library tool never decodes per-entity payloads, and the linker
+/// consumes them as-is during its selective inclusion pass.
 class StaticLibrary {
   friend class MultiArchStaticLibrary;
   friend class SerializationFormat;
@@ -69,6 +71,23 @@ public:
   StaticLibrary(llvm::Triple TargetTriple, BuildNamespace Namespace)
       : TargetTriple(std::move(TargetTriple)), Namespace(std::move(Namespace)) {
   }
+
+  /// Assembles a StaticLibrary from a set of TU summary members.
+  ///
+  /// \param TargetTriple The target triple of the resulting StaticLibrary.
+  ///        Every member's target triple must equal this value.
+  /// \param Namespace The build namespace identifying the StaticLibrary.
+  ///        The caller is responsible for using \c kind=StaticLibrary.
+  /// \param Members The TU summaries to include as members. Ownership is
+  ///        transferred to the StaticLibrary on success.
+  /// \returns The assembled StaticLibrary on success. Returns a triple-
+  ///          mismatch error identifying the first member whose triple
+  ///          disagrees with \p TargetTriple, or a duplicate-member error
+  ///          identifying the first member whose TUNamespace collides with
+  ///          one already inserted.
+  static llvm::Expected<StaticLibrary>
+  create(llvm::Triple TargetTriple, BuildNamespace Namespace,
+         std::vector<std::unique_ptr<TUSummaryEncoding>> Members);
 };
 
 } // namespace clang::ssaf
