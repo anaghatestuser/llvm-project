@@ -47,6 +47,11 @@ if(COMPILER_RT_BUILD_SANITIZERS)
   foreach(sanitizer ${COMPILER_RT_SANITIZERS_TO_BUILD})
     compiler_rt_build_runtime(${sanitizer})
   endforeach()
+
+  # The sanitizer ignorelists are consumed by the compiler driver, not linked
+  # into the runtimes. Build them as their own target so they can be built
+  # independently of the runtime libraries.
+  add_subdirectory(sanitizer_ignorelists)
 endif()
 
 if(COMPILER_RT_BUILD_PROFILE)
