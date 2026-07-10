@@ -574,10 +574,8 @@ const char *DeclSpec::getSpecifierName(DeclSpec::TST T,
   case DeclSpec::TST_##Trait:                                                  \
     return "__" #Trait;
 #include "clang/Basic/Traits.inc"
-  case DeclSpec::TST_unknown_anytype:
-    return "__unknown_anytype";
-  case DeclSpec::TST_atomic:
-    return "_Atomic";
+  case DeclSpec::TST_unknown_anytype: return "__unknown_anytype";
+  case DeclSpec::TST_atomic: return "_Atomic";
   case DeclSpec::TST_BFloat16: return "__bf16";
 #define GENERIC_IMAGE_TYPE(ImgType, Id) \
   case DeclSpec::TST_##ImgType##_t: \

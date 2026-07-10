@@ -376,9 +376,9 @@ cl::opt<ActionType> Action(
                    "Generate Traits.inc for clang")));
 
 cl::opt<std::string>
-    ClangComponent("clang-component",
-                   cl::desc("Only use warnings from specified component"),
-                   cl::value_desc("component"), cl::Hidden);
+ClangComponent("clang-component",
+               cl::desc("Only use warnings from specified component"),
+               cl::value_desc("component"), cl::Hidden);
 
 bool ClangTableGenMain(raw_ostream &OS, const RecordKeeper &Records) {
   switch (Action) {
