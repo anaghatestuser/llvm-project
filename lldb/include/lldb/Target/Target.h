@@ -761,7 +761,19 @@ public:
 
   static TargetProperties &GetGlobalProperties();
 
+  /// Returns the mutex a caller should serialize on before touching the
+  /// target through the SB API. When the current thread's policy says it
+  /// can bypass it, this returns a mutex private to that thread instead, so
+  /// callers can lock it unconditionally without ever contending with
+  /// whichever thread holds the real one.
   std::recursive_mutex &GetAPIMutex();
+
+  /// Returns the target's real API mutex, ignoring any bypass the current
+  /// thread's policy would otherwise grant. For handles that may be locked
+  /// from a different thread than the one that created them, or held past
+  /// the point where the creating thread's policy still applies, only this
+  /// mutex is meaningful to synchronize on.
+  std::recursive_mutex &GetRealAPIMutex();
 
   void DeleteCurrentProcess();
 
