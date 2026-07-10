@@ -167,7 +167,7 @@ void UseStdMinMaxCheck::check(const MatchFinder::MatchResult &Result) {
   const auto *BinaryOp = Result.Nodes.getNodeAs<BinaryOperator>("binaryOp");
   const BinaryOperatorKind BinaryOpcode = BinaryOp->getOpcode();
   const SourceLocation IfLocation = If->getIfLoc();
-  const SourceLocation ThenLocation = If->getEndLoc();
+  SourceLocation ThenLocation = If->getEndLoc();
 
   auto ReplaceAndDiagnose = [&](const StringRef FunctionName) {
     const SourceManager &Source = *Result.SourceManager;
@@ -218,6 +218,18 @@ void UseStdMinMaxCheck::check(const MatchFinder::MatchResult &Result) {
       if (Semi != StringRef::npos && PostInner.take_front(Semi).trim().empty())
         PostInner = PostInner.drop_front(Semi + 1);
       AppendNormalized(PostInner);
+    } else {
+      // Non-compound case: find the trailing semicolon after the expression
+      // and capture any comments between the expression end and the
+      // semicolon.
+      std::optional<Token> SemiTok = Lexer::findNextToken(
+          Lexer::getLocForEndOfToken(ThenLocation, 0, Source, LO), Source, LO);
+      if (SemiTok && SemiTok->is(tok::semi)) {
+        StringRef BetweenText =
+            GetSourceText(ThenLocation, SemiTok->getLocation());
+        AppendNormalized(BetweenText);
+        ThenLocation = SemiTok->getLocation();
+      }
     }
 
     diag(IfLocation, "use `%0` instead of `%1`")
