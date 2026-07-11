@@ -18127,6 +18127,15 @@ Sema::VerifyIntegerConstantExpression(Expr *E, llvm::APSInt *Result,
   if (!isa<ConstantExpr>(E))
     E = ConstantExpr::Create(Context, E, EvalResult.Val);
 
+  // For -fms-compatibility mode we relax some requirements
+  // for constant folding in non-SFINAE contexts
+  if (EvalResult.CastOrNull.isValid()) {
+    if (isSFINAEContext())
+      Folded = false;
+    else
+      Diag(EvalResult.CastOrNull, diag::warn_relaxed_constant_fold);
+  }
+
   // In C++11, we can rely on diagnostics being produced for any expression
   // which is not a constant expression. If no diagnostics were produced, then
   // this is a constant expression.
