@@ -25,6 +25,8 @@
 namespace LIBC_NAMESPACE_DECL {
 namespace math {
 
+namespace lgammabf16_internal {
+
 // lgamma_positive_d: compute lgamma(x) for x > 0, returning double.
 //
 // Takes double so callers can pass (1.0 + ax) without float precision loss.
@@ -40,13 +42,21 @@ namespace math {
 // which fails the directed-rounding tolerance test. Polynomials for [4,5) and
 // above have max_rel_err <= 6.61e-7, keeping final error well under 0.1 ULP.
 //
-
 LIBC_INLINE double lgamma_positive_d(double x) {
   // Coefficients for lgamma on [n, n+1), centered at n+0.5.
   // Each row: {c0, c1, c2, c3, c4} for Estrin evaluation
   // where t = x - (n + 0.5), n = 1..7.
   // Maximum relative errors per interval.
-  static constexpr float LGAMMA_POLY[7][5] = {
+  // lgamma(x) on [n, n+1), n = 1..7, as P(t) where t = x - (n+0.5).
+  // P is a degree-4 fit to lgamma(t + n+0.5) on t in [-0.5, 0.5],
+  // generated via mpmath (no native lgamma in Sollya):
+  //   > mpmath.mp.dps = 50
+  //   > f = lambda t: mpmath.loggamma(t + (n + 0.5))
+  //   > coeffs = mpmath.chebyfit(f, [-0.5, 0.5], 5)
+  // Reversed to ascending [c0..c4] and rounded to float32 for Estrin.
+  // Max relative error: ~1.29e-4 (n=1) to ~7.10e-8 (n=7), skipping
+  // |lgamma(x)| < 0.01 where error explodes near the zeros at x=1,2.
+  constexpr float LGAMMA_POLY[7][5] = {
       // [1,2), center=1.5, max_relative_err=1.29e-04
       {-0x1.eeb280p-4f, 0x1.2f128ap-5f, 0x1.de1488p-2f, -0x1.2d373cp-3f,
        0x1.08d8aep-4f},
@@ -76,31 +86,35 @@ LIBC_INLINE double lgamma_positive_d(double x) {
   if (x >= 8.0) {
     // Stirling series; 0.5*ln(2*pi)
     constexpr double HALF_LN_2PI = 0x1.d67f1c864beb4p-1;
-    double lx = math::log(x);
+    double lx = math::log_internal::log_finite(x);
     double x2 = x * x;
     double result = (x - 0.5) * lx - x + HALF_LN_2PI;
     result += 1.0 / (12.0 * x) - 1.0 / (360.0 * x * x2);
     return result;
   }
 
-  // For x in (0, 4): apply recurrence lgamma(x) = lgamma(x+n) -
-  // ln(x*(x+1)*...*(x+n-1)) until xs reaches [4, 8). We unroll the loop
-  // explicitly for efficiency. Using the [4,5) polynomial (max_rel_err=6.61e-7)
-  // avoids the large errors near the edges of the [2,3) polynomial
-  // (max_rel_err=9.98e-6).
-  double log_product, xs;
+  // For x in (0, 4): apply recurrence relation
+  // lgamma(x) = lgamma(x+n) - ln(x*(x+1)*...*(x+n-1))
+  // to shift x into the stable [4, 8) range for polynomial evaluation.
+  double log_product, xs, product;
 
   if (x >= 3.0) {
     log_product = math::log(x);
     xs = x + 1.0;
   } else if (x >= 2.0) {
-    log_product = math::log(x * (x + 1.0));
+    product = x * (x + 1.0);
+    log_product = math::log(product);
     xs = x + 2.0;
   } else if (x >= 1.0) {
-    log_product = math::log(x * (x + 1.0) * (x + 2.0));
+    product = x * (x + 1.0);
+    product = product * (x + 2.0);
+    log_product = math::log(product);
     xs = x + 3.0;
   } else {
-    log_product = math::log(x * (x + 1.0) * (x + 2.0) * (x + 3.0));
+    product = x * (x + 1.0);
+    product = product * (x + 2.0);
+    product = product * (x + 3.0);
+    log_product = math::log(product);
     xs = x + 4.0;
   }
 
@@ -128,6 +142,8 @@ LIBC_INLINE double lgamma_positive_d(double x) {
 
   return lgamma_xs - log_product;
 }
+
+} // namespace lgammabf16_internal
 
 LIBC_INLINE bfloat16 lgammabf16(bfloat16 x) {
   using FPBits = fputil::FPBits<bfloat16>;
@@ -215,7 +231,8 @@ LIBC_INLINE bfloat16 lgammabf16(bfloat16 x) {
 
     // Use double addition: 1.0 + double(ax) preserves tiny ax values that
     // would be lost by 1.0f + ax in float (e.g. ax=2e-5 rounds to 1.0f).
-    double lgp_d = lgamma_positive_d(1.0 + static_cast<double>(ax));
+    double lgp_d =
+        lgammabf16_internal::lgamma_positive_d(1.0 + static_cast<double>(ax));
     double result_d = LN_PI_D - log_sin_d - lgp_d;
 
     // Cast directly from double to bfloat16, bypassing float.
@@ -234,7 +251,8 @@ LIBC_INLINE bfloat16 lgammabf16(bfloat16 x) {
   //      tie-break rounds to even -> 0x4154 = 13.25  (WRONG)
   //   Direct double->bfloat16: 13.281250434 > midpoint 13.28125 -> 0x4155
   //   = 13.3125 (correct)
-  return fputil::cast<bfloat16>(lgamma_positive_d(static_cast<double>(xf)));
+  return fputil::cast<bfloat16>(
+      lgammabf16_internal::lgamma_positive_d(static_cast<double>(xf)));
 }
 
 } // namespace math

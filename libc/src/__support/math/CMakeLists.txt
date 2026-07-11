@@ -55,9 +55,12 @@ add_header_library(
     libc.src.__support.FPUtil.bfloat16
     libc.src.__support.FPUtil.cast
     libc.src.__support.FPUtil.fenv_impl
-    libc.src.__support.FPUtil.polyeval  
+    libc.src.__support.FPUtil.polyeval
+    libc.src.__support.FPUtil.multiply_add
+    libc.src.__support.FPUtil.nearest_integer
     libc.src.__support.macros.config
     libc.src.__support.macros.optimization
+    libc.src.__support.math.log
     libc.hdr.errno_macros
     libc.hdr.fenv_macros
 )
