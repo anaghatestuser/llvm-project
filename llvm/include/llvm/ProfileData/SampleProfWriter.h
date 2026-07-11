@@ -22,7 +22,6 @@
 #include "llvm/Support/raw_ostream.h"
 #include <cstdint>
 #include <memory>
-#include <set>
 #include <system_error>
 
 namespace llvm {
@@ -231,9 +230,6 @@ protected:
   std::pair<uint64_t, uint64_t> startProfileType(ProfTypes Type);
   void finishProfileType(uint64_t SizeOffset, uint64_t BodyOffset);
   void writeTypifiedLBRProfile(const FunctionSamples &S, bool IsNested);
-
-  inline void stablizeNameTable(MapVector<FunctionId, uint32_t> &NameTable,
-                                std::set<FunctionId> &V);
 
   MapVector<FunctionId, uint32_t> NameTable;
 
