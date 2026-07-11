@@ -804,6 +804,14 @@ static bool isDeadRecipe(VPRecipeBase &R) {
   if (R.mayHaveSideEffects())
     return false;
 
+  // Forbid removing ExpandSCEVs that define trip-count or vector-trip-count.
+  VPlan &Plan = *R.getParent()->getPlan();
+  if (isa<VPExpandSCEVRecipe>(R) &&
+      is_contained(ArrayRef<VPValue *>(
+                       {Plan.getTripCount(), &Plan.getVectorTripCount()}),
+                   R.getVPSingleValue()))
+    return false;
+
   // Recipe is dead if no user keeps the recipe alive.
   return all_of(R.definedValues(), [](VPValue *V) { return V->user_empty(); });
 }
