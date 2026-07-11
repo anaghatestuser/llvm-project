@@ -1,8 +1,59 @@
+//==--- Traits.td - expression and type traits ----------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+class TokenKey<int V> {
+  int Value = V;
+}
+
+def KEYC99 : TokenKey<0x1>;
+def KEYCXX : TokenKey<0x2>;
+def KEYCXX11 : TokenKey<0x4>;
+def KEYGNU : TokenKey<0x8>;
+def KEYMS : TokenKey<0x10>;
+def BOOLSUPPORT : TokenKey<0x20>;
+def KEYALTIVEC : TokenKey<0x40>;
+def KEYNOCXX : TokenKey<0x80>;
+def KEYBORLAND : TokenKey<0x100>;
+def KEYOPENCLC : TokenKey<0x200>;
+def KEYC23 : TokenKey<0x400>;
+def KEYNOMS18 : TokenKey<0x800>;
+def KEYNOOPENCL : TokenKey<0x1000>;
+def WCHARSUPPORT : TokenKey<0x2000>;
+def HALFSUPPORT : TokenKey<0x4000>;
+def CHAR8SUPPORT : TokenKey<0x8000>;
+def KEYOBJC : TokenKey<0x10000>;
+def KEYZVECTOR : TokenKey<0x20000>;
+def KEYCOROUTINES : TokenKey<0x40000>;
+def KEYMODULES : TokenKey<0x80000>;
+def KEYCXX20 : TokenKey<0x100000>;
+def KEYOPENCLCXX : TokenKey<0x200000>;
+def KEYMSCOMPAT : TokenKey<0x400000>;
+def KEYSYCL : TokenKey<0x800000>;
+def KEYCUDA : TokenKey<0x1000000>;
+def KEYZOS : TokenKey<0x2000000>;
+def KEYNOZOS : TokenKey<0x4000000>;
+def KEYHLSL : TokenKey<0x8000000>;
+def KEYFIXEDPOINT : TokenKey<0x10000000>;
+def KEYDEFERTS : TokenKey<0x20000000>;
+def KEYNOHLSL : TokenKey<0x40000000>;
+
+def KEYMAX : TokenKey<KEYNOHLSL.Value>;
+def KEYALLCXX : TokenKey<!or(KEYCXX.Value, KEYCXX11.Value, KEYCXX20.Value)>;
+def KEYALL : TokenKey<!and(!or(KEYMAX.Value, !sub(KEYMAX.Value, 1)),
+                           !xor(KEYNOMS18.Value, -1),
+                           !xor(KEYNOOPENCL.Value, -1),
+                           !xor(KEYNOZOS.Value, -1),
+                           !xor(KEYNOHLSL.Value, -1))>;
 class Trait<string P> {
   string Prefix = P;
   string Spelling = "";
   string StdName = "";
-  string KeyFlag = "KEYCXX";
+  list<TokenKey> KeyFlags = [KEYCXX];
 }
 class TypeTrait<string P> : Trait<P>;
 
@@ -15,10 +66,16 @@ class UnaryExprOrTypeTrait : Trait<"UETT">;
 class CXX11UnaryExprOrTypeTrait : Trait<"UETT">;
 class TransformTypeTrait : Trait<"TST">;
 
+class Alias<Trait P> {
+  Trait Primary = P;
+  string Spelling = "";
+  list<TokenKey> KeyFlags = [KEYCXX];
+}
+
 // C99 6.4.1: Keywords.  These turn into kw_* tokens.
 def SizeOf : UnaryExprOrTypeTrait {
   let Spelling = "sizeof";
-  let KeyFlag = "KEYALL";
+  let KeyFlags = [KEYALL];
 }
 
 def DataSizeOf : UnaryExprOrTypeTrait {
@@ -28,14 +85,14 @@ def DataSizeOf : UnaryExprOrTypeTrait {
 // C2y
 def CountOf : UnaryExprOrTypeTrait {
   let Spelling = "_Countof";
-  let KeyFlag = "KEYNOCXX";
+  let KeyFlags = [KEYNOCXX];
 }
 
 // C++11 keywords
 // alignof and _Alignof return the required ABI alignment
 def AlignOf : CXX11UnaryExprOrTypeTrait {
   let Spelling = "alignof";
-  let KeyFlag = "KEYC23";
+  let KeyFlags = [KEYC23];
 }
 
 // GNU Extensions (in impl-reserved namespace)
@@ -44,31 +101,46 @@ def AlignOf : CXX11UnaryExprOrTypeTrait {
 // clang will attempt to give an object of the type if allowed by ABI.
 def PreferredAlignOf : UnaryExprOrTypeTrait {
   let Spelling = "__alignof";
-  let KeyFlag = "KEYALL";
+  let KeyFlags = [KEYALL];
+}
+
+def PreferredAlignOfAlt : Alias<PreferredAlignOf> {
+  let Spelling = "__alignof__";
+  let KeyFlags = [KEYALL];
+}
+
+def BuiltinAlignOf : Alias<PreferredAlignOf> {
+  let Spelling = "__builtin_alignof";
+  let KeyFlags = [KEYMS];
+}
+
+def MSAlignOf : Alias<PreferredAlignOf> {
+  let Spelling = "_alignof";
+  let KeyFlags = [KEYMS];
 }
 
 // __builtin_types_compatible_p is a GNU C extension that we handle like a C++
 // type trait.
 def TypeCompatible : BinaryTrait {
   let Spelling = "__builtin_types_compatible_p";
-  let KeyFlag = "KEYNOCXX";
+  let KeyFlags = [KEYNOCXX];
 }
 
 // MS Extensions
 def IsInterfaceClass : UnaryTrait {
   let Spelling = "__is_interface_class";
-  let KeyFlag = "KEYMS";
+  let KeyFlags = [KEYMS];
 }
 
 def IsSealed : UnaryTrait {
   let Spelling = "__is_sealed";
-  let KeyFlag = "KEYMS";
+  let KeyFlags = [KEYMS];
 }
 
 // MSVC12.0 / VS2013 Type Traits
 def IsDestructible : UnaryTrait {
   let Spelling = "__is_destructible";
-  let KeyFlag = "KEYALL";
+  let KeyFlags = [KEYALL];
 }
 
 def IsTriviallyDestructible : UnaryTrait {
@@ -77,7 +149,7 @@ def IsTriviallyDestructible : UnaryTrait {
 
 def IsNothrowDestructible : UnaryTrait {
   let Spelling = "__is_nothrow_destructible";
-  let KeyFlag = "KEYALL";
+  let KeyFlags = [KEYALL];
 }
 
 def IsNothrowAssignable : BinaryTrait {
@@ -191,6 +263,12 @@ def IsFinal : UnaryTrait {
 
 def IsLiteral : UnaryTrait {
   let Spelling = "__is_literal";
+}
+
+// Name for GCC 4.6 compatibility - people have already written libraries using
+// this name unfortunately.
+def IsLiteralType : Alias<IsLiteral> {
+  let Spelling = "__is_literal_type";
 }
 
 def IsPOD : UnaryTrait {
@@ -384,7 +462,7 @@ def IsTriviallyRelocatable : UnaryTrait {
 
 def IsBitwiseCloneable : UnaryTrait {
   let Spelling = "__is_bitwise_cloneable";
-  let KeyFlag = "KEYALL";
+  let KeyFlags = [KEYALL];
 }
 
 def StructuredBindingSize : UnaryTrait {
@@ -494,6 +572,11 @@ def IsSame : BinaryTrait {
   let Spelling = "__is_same";
 }
 
+// Name for GCC 6 compatibility
+def IsSameAs : Alias<IsSame> {
+  let Spelling = "__is_same_as";
+}
+
 def IsConvertible : BinaryTrait {
   let Spelling = "__is_convertible";
 }
@@ -513,44 +596,44 @@ def ArrayExtent : ArrayTrait {
 // Apple Extension.
 def PtrAuthTypeDiscriminator : UnaryExprOrTypeTrait {
   let Spelling = "__builtin_ptrauth_type_discriminator";
-  let KeyFlag = "KEYALL";
+  let KeyFlags = [KEYALL];
 }
 
 // OpenCL builtins
 def VecStep : UnaryExprOrTypeTrait {
   let Spelling = "vec_step";
-  let KeyFlag = "KEYOPENCLC | KEYOPENCLCXX | KEYALTIVEC | KEYZVECTOR";
+  let KeyFlags = [KEYOPENCLC, KEYOPENCLCXX, KEYALTIVEC, KEYZVECTOR];
 }
 
 // HLSL Type traits
 def IsScalarizedLayoutCompatible : BinaryTrait {
   let Spelling = "__builtin_hlsl_is_scalarized_layout_compatible";
-  let KeyFlag = "KEYHLSL";
+  let KeyFlags = [KEYHLSL];
 }
 
 def IsIntangibleType : UnaryTrait {
   let Spelling = "__builtin_hlsl_is_intangible";
-  let KeyFlag = "KEYHLSL";
+  let KeyFlags = [KEYHLSL];
 }
 
 def IsTypedResourceElementCompatible : UnaryTrait {
   let Spelling = "__builtin_hlsl_is_typed_resource_element_compatible";
-  let KeyFlag = "KEYHLSL";
+  let KeyFlags = [KEYHLSL];
 }
 
 def IsConstantBufferElementCompatible : UnaryTrait {
   let Spelling = "__builtin_hlsl_is_constant_buffer_element_compatible";
-  let KeyFlag = "KEYHLSL";
+  let KeyFlags = [KEYHLSL];
 }
 
 // OpenMP Type Traits
 def OpenMPRequiredSimdAlign : UnaryExprOrTypeTrait {
   let Spelling = "__builtin_omp_required_simd_align";
-  let KeyFlag = "KEYALL";
+  let KeyFlags = [KEYALL];
 }
 
 // Clang Extensions.
 def VectorElements : UnaryExprOrTypeTrait {
   let Spelling = "__builtin_vectorelements";
-  let KeyFlag = "KEYALL";
+  let KeyFlags = [KEYALL];
 }

@@ -489,14 +489,6 @@ KEYWORD(__FUNCSIG__                 , KEYMS)
 KEYWORD(L__FUNCTION__               , KEYMS)
 KEYWORD(L__FUNCSIG__                , KEYMS)
 
-// GNU and MS Type Traits
-// Name for GCC 4.6 compatibility - people have already written libraries using
-// this name unfortunately.
-ALIAS("__is_literal_type", __is_literal, KEYCXX)
-
-// Name for GCC 6 compatibility.
-ALIAS("__is_same_as", __is_same, KEYCXX)
-
 // Apple Extension.
 KEYWORD(__private_extern__          , KEYALL)
 KEYWORD(__module_private__          , KEYALL)
@@ -589,7 +581,6 @@ KEYWORD(__kindof                     , KEYOBJC)
 
 // Alternate spelling for various tokens.  There are GCC extensions in all
 // languages, but should not be disabled in strict conformance mode.
-ALIAS("__alignof__"      , __alignof    , KEYALL)
 ALIAS("__asm"            , asm          , KEYALL)
 ALIAS("__asm__"          , asm          , KEYALL)
 ALIAS("__attribute__"    , __attribute  , KEYALL)
@@ -644,12 +635,10 @@ ALIAS("__int8"           , char       , KEYMS)
 ALIAS("__int16"          , short      , KEYMS)
 ALIAS("__int32"          , int        , KEYMS)
 ALIAS("__wchar_t"        , wchar_t    , KEYMS)
-ALIAS("__builtin_alignof", __alignof  , KEYMS)
 
 // Microsoft single-underscore prefixed aliases for double-underscore prefixed
 // keywords.
 ALIAS("_asm"             , asm          , KEYMS)
-ALIAS("_alignof"         , __alignof    , KEYMS)
 ALIAS("_cdecl"           , __cdecl      , KEYMS | KEYBORLAND)
 ALIAS("_declspec"        , __declspec   , KEYMS)
 ALIAS("_fastcall"        , __fastcall   , KEYMS | KEYBORLAND)

@@ -1,3 +1,11 @@
+//==--- Traits.td - Generate expression and type traits -------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
 #include "TableGenBackends.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
@@ -5,10 +13,28 @@
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TableGen/Record.h"
+#include "llvm/TableGen/TableGenBackend.h"
 
 using namespace llvm;
 
 namespace {
+
+std::vector<const Record *>
+getAllDerivedDefsInDeclOrder(const RecordKeeper &Records, StringRef ClassName) {
+  std::vector<const Record *> Defs =
+      Records.getAllDerivedDefinitions(ClassName);
+  llvm::sort(Defs, [](const Record *A, const Record *B) {
+    return A->getID() < B->getID();
+  });
+  return Defs;
+}
+
+void emitKeyFlags(ArrayRef<const Record *> KeyFlags, raw_ostream &OS) {
+  assert(!KeyFlags.empty() && "KeyFlags should never be empty");
+  interleave(
+      KeyFlags, OS, [&](const Record *KeyFlag) { OS << KeyFlag->getName(); },
+      " | ");
+}
 
 StringRef recordKindToMacro(const Record *R) {
   if (R->isSubClassOf("UnaryTrait"))
@@ -27,7 +53,8 @@ StringRef recordKindToMacro(const Record *R) {
     return "CXX11_UNARY_EXPR_OR_TYPE_TRAIT";
   if (R->isSubClassOf("TransformTypeTrait"))
     return "TRANSFORM_TYPE_TRAIT_DEF";
-
+  if (R->isSubClassOf("Alias"))
+    return "ALIAS";
   llvm_unreachable("unexpected Trait subclass");
 }
 
@@ -36,9 +63,14 @@ void emitMacro(const Record *R, raw_ostream &OS) {
   if (R->isSubClassOf("TransformTypeTrait")) {
     const StringRef StdName = R->getValueAsString("StdName");
     OS << R->getName() << ", " << StdName;
+  } else if (R->isSubClassOf("Alias")) {
+    const Record *Primary = R->getValueAsDef("Primary");
+    OS << "\"" << R->getValueAsString("Spelling") << "\", "
+       << Primary->getValueAsString("Spelling") << ", ";
+    emitKeyFlags(R->getValueAsListOfDefs("KeyFlags"), OS);
   } else {
-    OS << R->getValueAsString("Spelling") << ", " << R->getName() << ", "
-       << R->getValueAsString("KeyFlag");
+    OS << R->getValueAsString("Spelling") << ", " << R->getName() << ", ";
+    emitKeyFlags(R->getValueAsListOfDefs("KeyFlags"), OS);
   }
   OS << ")\n";
 }
@@ -53,7 +85,7 @@ void emitMacroDefs(const RecordKeeper &Records, raw_ostream &OS) {
       {"CXX11_UNARY_EXPR_OR_TYPE_TRAIT", "(I,E,K)"},
       {"EXPRESSION_TRAIT", "(I,E,K)"},
       {"TRANSFORM_TYPE_TRAIT_DEF", "(K, Trait)"},
-  };
+      {"ALIAS", "(X,Y,Z)"}};
 
   for (const auto &[MacroName, MacroArgs] : MacroDefs) {
     OS << "#ifndef " << MacroName << "\n"
@@ -63,7 +95,9 @@ void emitMacroDefs(const RecordKeeper &Records, raw_ostream &OS) {
 
   OS << '\n';
 
-  for (const Record *R : Records.getAllDerivedDefinitions("Trait"))
+  const auto Traits = getAllDerivedDefsInDeclOrder(Records, "Trait");
+  const auto Aliases = getAllDerivedDefsInDeclOrder(Records, "Alias");
+  for (const Record *R : concat<const Record *const>(Traits, Aliases))
     emitMacro(R, OS);
 
   for (const auto &[MacroName, _] : reverse(MacroDefs))
@@ -77,9 +111,11 @@ void emitEnumerators(raw_ostream &OS, RangeT &&Range) {
 }
 
 void emitEnums(const RecordKeeper &Records, raw_ostream &OS) {
-  const auto UnaryTraits = Records.getAllDerivedDefinitions("UnaryTrait");
-  const auto BinaryTraits = Records.getAllDerivedDefinitions("BinaryTrait");
-  const auto VariadicTraits = Records.getAllDerivedDefinitions("VariadicTrait");
+  const auto UnaryTraits = getAllDerivedDefsInDeclOrder(Records, "UnaryTrait");
+  const auto BinaryTraits =
+      getAllDerivedDefsInDeclOrder(Records, "BinaryTrait");
+  const auto VariadicTraits =
+      getAllDerivedDefsInDeclOrder(Records, "VariadicTrait");
 
   OS << "/// Names for traits that operate specifically on types.\n"
         "enum TypeTrait {\n";
@@ -97,7 +133,7 @@ void emitEnums(const RecordKeeper &Records, raw_ostream &OS) {
      << " // TT_Last == last TT_XX in the enum.\n"
      << "};\n\n";
 
-  const auto ArrayTraits = Records.getAllDerivedDefinitions("ArrayTrait");
+  const auto ArrayTraits = getAllDerivedDefsInDeclOrder(Records, "ArrayTrait");
   OS << "/// Names for the array type traits.\n"
         "enum ArrayTypeTrait {\n";
   emitEnumerators(OS, ArrayTraits);
@@ -105,9 +141,10 @@ void emitEnums(const RecordKeeper &Records, raw_ostream &OS) {
      << " // ATT_Last == last ATT\n"
      << "};\n\n";
 
-  const auto UETTs = Records.getAllDerivedDefinitions("UnaryExprOrTypeTrait");
+  const auto UETTs =
+      getAllDerivedDefsInDeclOrder(Records, "UnaryExprOrTypeTrait");
   const auto CXX11UETTs =
-      Records.getAllDerivedDefinitions("CXX11UnaryExprOrTypeTrait");
+      getAllDerivedDefsInDeclOrder(Records, "CXX11UnaryExprOrTypeTrait");
   OS << "/// Names for the \"expression or type\" traits.\n"
         "enum UnaryExprOrTypeTrait {\n";
   emitEnumerators(OS, concat<const Record *const>(UETTs, CXX11UETTs));
@@ -132,9 +169,11 @@ void emitNamesAndSpellings(raw_ostream &OS, StringRef Name, RangeT Range) {
 }
 
 void emitArrays(const RecordKeeper &Records, raw_ostream &OS) {
-  const auto UnaryTraits = Records.getAllDerivedDefinitions("UnaryTrait");
-  const auto BinaryTraits = Records.getAllDerivedDefinitions("BinaryTrait");
-  const auto VariadicTraits = Records.getAllDerivedDefinitions("VariadicTrait");
+  const auto UnaryTraits = getAllDerivedDefsInDeclOrder(Records, "UnaryTrait");
+  const auto BinaryTraits =
+      getAllDerivedDefsInDeclOrder(Records, "BinaryTrait");
+  const auto VariadicTraits =
+      getAllDerivedDefsInDeclOrder(Records, "VariadicTrait");
 
   emitNamesAndSpellings(
       OS, "TypeTrait",
@@ -151,16 +190,16 @@ void emitArrays(const RecordKeeper &Records, raw_ostream &OS) {
   OS << "\n};\n\n";
 
   emitNamesAndSpellings(OS, "ArrayTypeTrait",
-                        Records.getAllDerivedDefinitions("ArrayTrait"));
+                        getAllDerivedDefsInDeclOrder(Records, "ArrayTrait"));
   emitNamesAndSpellings(
       OS, "UnaryExprOrTypeTrait",
       concat<const Record *const>(
-          Records.getAllDerivedDefinitions("UnaryExprOrTypeTrait"),
-          Records.getAllDerivedDefinitions("CXX11UnaryExprOrTypeTrait")));
+          getAllDerivedDefsInDeclOrder(Records, "UnaryExprOrTypeTrait"),
+          getAllDerivedDefsInDeclOrder(Records, "CXX11UnaryExprOrTypeTrait")));
 }
 
 void emitStdNameCases(const RecordKeeper &Records, raw_ostream &OS) {
-  for (const Record *R : Records.getAllDerivedDefinitions("TypeTrait")) {
+  for (const Record *R : getAllDerivedDefsInDeclOrder(Records, "TypeTrait")) {
     const StringRef StdName = R->getValueAsString("StdName");
     if (StdName.empty())
       continue;
@@ -174,6 +213,7 @@ void emitStdNameCases(const RecordKeeper &Records, raw_ostream &OS) {
 } // namespace
 
 void clang::EmitClangTraits(const RecordKeeper &Records, raw_ostream &OS) {
+  emitSourceFileHeader("Type and expression traits", OS, Records);
   OS << "#if defined(EMIT_ENUMS)\n";
   emitEnums(Records, OS);
 
@@ -191,5 +231,6 @@ void clang::EmitClangTraits(const RecordKeeper &Records, raw_ostream &OS) {
 #undef EMIT_ARRAYS
 #undef EMIT_ENUMS
 #undef EMIT_STD_NAME_CASES
+
 )";
 }
