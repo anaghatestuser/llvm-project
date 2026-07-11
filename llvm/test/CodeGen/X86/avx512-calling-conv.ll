@@ -2429,29 +2429,29 @@ define i128 @PR179334(<128 x i1> %m) nounwind {
 ; SKX-NEXT:    vpbroadcastd {{.*#+}} zmm2 = [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
 ; SKX-NEXT:    vinserti64x4 $1, %ymm0, %zmm1, %zmm0
 ; SKX-NEXT:    vptestmb %zmm2, %zmm0, %k0
-; SKX-NEXT:    vmovdqu64 792(%rsp), %zmm0
-; SKX-NEXT:    vpmovqb %zmm0, %xmm0
-; SKX-NEXT:    vmovdqu64 920(%rsp), %zmm1
+; SKX-NEXT:    vmovdqu64 728(%rsp), %zmm0
+; SKX-NEXT:    vmovdqu64 792(%rsp), %zmm1
+; SKX-NEXT:    vmovdqu64 856(%rsp), %zmm3
+; SKX-NEXT:    vmovdqu64 920(%rsp), %zmm4
 ; SKX-NEXT:    vpmovqb %zmm1, %xmm1
-; SKX-NEXT:    vmovdqu64 472(%rsp), %zmm3
-; SKX-NEXT:    vmovdqu64 536(%rsp), %zmm4
-; SKX-NEXT:    vmovdqu64 600(%rsp), %zmm5
-; SKX-NEXT:    vmovdqu64 664(%rsp), %zmm6
-; SKX-NEXT:    vinserti128 $1, %xmm1, %ymm0, %ymm0
-; SKX-NEXT:    vpmovqb %zmm4, %xmm1
-; SKX-NEXT:    vpmovqb %zmm6, %xmm4
-; SKX-NEXT:    vinserti128 $1, %xmm4, %ymm1, %ymm1
-; SKX-NEXT:    vmovdqu64 728(%rsp), %zmm4
 ; SKX-NEXT:    vpmovqb %zmm4, %xmm4
-; SKX-NEXT:    vmovdqu64 856(%rsp), %zmm6
-; SKX-NEXT:    vinserti64x4 $1, %ymm0, %zmm1, %zmm0
-; SKX-NEXT:    vpmovqb %zmm6, %xmm1
-; SKX-NEXT:    vinserti128 $1, %xmm1, %ymm4, %ymm1
+; SKX-NEXT:    vmovdqu64 472(%rsp), %zmm5
+; SKX-NEXT:    vmovdqu64 536(%rsp), %zmm6
+; SKX-NEXT:    vmovdqu64 600(%rsp), %zmm7
+; SKX-NEXT:    vmovdqu64 664(%rsp), %zmm8
+; SKX-NEXT:    vpmovqb %zmm6, %xmm6
+; SKX-NEXT:    vinserti128 $1, %xmm4, %ymm1, %ymm1
+; SKX-NEXT:    vpmovqb %zmm8, %xmm4
+; SKX-NEXT:    vinserti128 $1, %xmm4, %ymm6, %ymm4
+; SKX-NEXT:    vpmovqb %zmm0, %xmm0
+; SKX-NEXT:    vinserti64x4 $1, %ymm1, %zmm4, %zmm1
 ; SKX-NEXT:    vpmovqb %zmm3, %xmm3
-; SKX-NEXT:    vpmovqb %zmm5, %xmm4
+; SKX-NEXT:    vinserti128 $1, %xmm3, %ymm0, %ymm0
+; SKX-NEXT:    vpmovqb %zmm5, %xmm3
+; SKX-NEXT:    vpmovqb %zmm7, %xmm4
 ; SKX-NEXT:    vinserti128 $1, %xmm4, %ymm3, %ymm3
-; SKX-NEXT:    vinserti64x4 $1, %ymm1, %zmm3, %zmm1
-; SKX-NEXT:    vpunpcklqdq {{.*#+}} zmm0 = zmm1[0],zmm0[0],zmm1[2],zmm0[2],zmm1[4],zmm0[4],zmm1[6],zmm0[6]
+; SKX-NEXT:    vinserti64x4 $1, %ymm0, %zmm3, %zmm0
+; SKX-NEXT:    vpunpcklqdq {{.*#+}} zmm0 = zmm0[0],zmm1[0],zmm0[2],zmm1[2],zmm0[4],zmm1[4],zmm0[6],zmm1[6]
 ; SKX-NEXT:    vptestmb %zmm2, %zmm0, %k1
 ; SKX-NEXT:    kmovq %k1, %rdx
 ; SKX-NEXT:    kmovq %k0, %rax
@@ -2482,29 +2482,29 @@ define i128 @PR179334(<128 x i1> %m) nounwind {
 ;
 ; FASTISEL-LABEL: PR179334:
 ; FASTISEL:       ## %bb.0:
-; FASTISEL-NEXT:    vmovdqu64 792(%rsp), %zmm0
+; FASTISEL-NEXT:    vmovdqu64 728(%rsp), %zmm0
+; FASTISEL-NEXT:    vmovdqu64 792(%rsp), %zmm1
+; FASTISEL-NEXT:    vmovdqu64 856(%rsp), %zmm2
+; FASTISEL-NEXT:    vmovdqu64 920(%rsp), %zmm3
+; FASTISEL-NEXT:    vpmovqb %zmm1, %xmm1
+; FASTISEL-NEXT:    vpmovqb %zmm3, %xmm3
+; FASTISEL-NEXT:    vmovdqu64 472(%rsp), %zmm4
+; FASTISEL-NEXT:    vmovdqu64 536(%rsp), %zmm5
+; FASTISEL-NEXT:    vmovdqu64 600(%rsp), %zmm6
+; FASTISEL-NEXT:    vmovdqu64 664(%rsp), %zmm7
+; FASTISEL-NEXT:    vinserti128 $1, %xmm3, %ymm1, %ymm1
+; FASTISEL-NEXT:    vpmovqb %zmm5, %xmm3
+; FASTISEL-NEXT:    vpmovqb %zmm7, %xmm5
+; FASTISEL-NEXT:    vinserti128 $1, %xmm5, %ymm3, %ymm3
+; FASTISEL-NEXT:    vinserti64x4 $1, %ymm1, %zmm3, %zmm1
 ; FASTISEL-NEXT:    vpmovqb %zmm0, %xmm0
-; FASTISEL-NEXT:    vmovdqu64 920(%rsp), %zmm1
-; FASTISEL-NEXT:    vpmovqb %zmm1, %xmm1
-; FASTISEL-NEXT:    vmovdqu64 472(%rsp), %zmm2
-; FASTISEL-NEXT:    vmovdqu64 536(%rsp), %zmm3
-; FASTISEL-NEXT:    vmovdqu64 600(%rsp), %zmm4
-; FASTISEL-NEXT:    vmovdqu64 664(%rsp), %zmm5
-; FASTISEL-NEXT:    vpmovqb %zmm3, %xmm3
-; FASTISEL-NEXT:    vpmovqb %zmm5, %xmm5
-; FASTISEL-NEXT:    vinserti128 $1, %xmm1, %ymm0, %ymm0
-; FASTISEL-NEXT:    vinserti128 $1, %xmm5, %ymm3, %ymm1
-; FASTISEL-NEXT:    vmovdqu64 728(%rsp), %zmm3
-; FASTISEL-NEXT:    vpmovqb %zmm3, %xmm3
-; FASTISEL-NEXT:    vinserti64x4 $1, %ymm0, %zmm1, %zmm0
-; FASTISEL-NEXT:    vmovdqu64 856(%rsp), %zmm1
-; FASTISEL-NEXT:    vpmovqb %zmm1, %xmm1
-; FASTISEL-NEXT:    vinserti128 $1, %xmm1, %ymm3, %ymm1
 ; FASTISEL-NEXT:    vpmovqb %zmm2, %xmm2
-; FASTISEL-NEXT:    vpmovqb %zmm4, %xmm3
+; FASTISEL-NEXT:    vinserti128 $1, %xmm2, %ymm0, %ymm0
+; FASTISEL-NEXT:    vpmovqb %zmm4, %xmm2
+; FASTISEL-NEXT:    vpmovqb %zmm6, %xmm3
 ; FASTISEL-NEXT:    vinserti128 $1, %xmm3, %ymm2, %ymm2
-; FASTISEL-NEXT:    vinserti64x4 $1, %ymm1, %zmm2, %zmm1
-; FASTISEL-NEXT:    vpunpcklqdq {{.*#+}} zmm0 = zmm1[0],zmm0[0],zmm1[2],zmm0[2],zmm1[4],zmm0[4],zmm1[6],zmm0[6]
+; FASTISEL-NEXT:    vinserti64x4 $1, %ymm0, %zmm2, %zmm0
+; FASTISEL-NEXT:    vpunpcklqdq {{.*#+}} zmm0 = zmm0[0],zmm1[0],zmm0[2],zmm1[2],zmm0[4],zmm1[4],zmm0[6],zmm1[6]
 ; FASTISEL-NEXT:    vpbroadcastd {{.*#+}} zmm1 = [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
 ; FASTISEL-NEXT:    vptestmb %zmm1, %zmm0, %k0
 ; FASTISEL-NEXT:    vmovdqu64 216(%rsp), %zmm0
