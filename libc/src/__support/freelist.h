@@ -77,16 +77,16 @@ public:
 
   /// Push an already-constructed node to the back of the list.
   /// This allows pushing derived node types with additional data.
-  void push(Node *node);
+  void push(Node *__restrict__ node);
 
   /// Pop the first node from the list.
   LIBC_INLINE void pop() { remove(begin_); }
 
   /// Remove an arbitrary node from the list.
-  void remove(Node *node);
+  void remove(Node *__restrict__ node);
 
 private:
-  Node *begin_;
+  Node *__restrict__ begin_;
 };
 
 } // namespace LIBC_NAMESPACE_DECL
