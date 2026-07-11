@@ -5074,9 +5074,22 @@ struct FormatStyle {
     ///    # include "A-util.h"           # include "A.inc"
     /// \endcode
     bool IgnoreExtension;
+    /// When ``true``, sort includes so that files in a directory appear before
+    /// subdirectories at each level, recursively. Within a level, files and
+    /// folders are each sorted alphabetically.
+    /// \code
+    ///    true:                          false:
+    ///    #include "a.h"         vs.    #include "a.h"
+    ///    #include "b.h"                #include "bar/b.h"
+    ///    #include "bar/a.h"            #include "bar/a.h"
+    ///    #include "bar/b.h"            #include "b.h"
+    ///    #include "foo/a.h"            #include "foo/a.h"
+    /// \endcode
+    bool FilesBeforeFolders;
     bool operator==(const SortIncludesOptions &R) const {
       return Enabled == R.Enabled && IgnoreCase == R.IgnoreCase &&
-             IgnoreExtension == R.IgnoreExtension;
+             IgnoreExtension == R.IgnoreExtension &&
+             FilesBeforeFolders == R.FilesBeforeFolders;
     }
     bool operator!=(const SortIncludesOptions &R) const {
       return !(*this == R);
