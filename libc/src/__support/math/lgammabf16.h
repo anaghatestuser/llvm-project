@@ -86,7 +86,7 @@ LIBC_INLINE double lgamma_positive_d(double x) {
   if (x >= 8.0) {
     // Stirling series; 0.5*ln(2*pi)
     constexpr double HALF_LN_2PI = 0x1.d67f1c864beb4p-1;
-    double lx = math::log_internal::log_finite(x);
+    double lx = math::log(x);
     double x2 = x * x;
     double result = (x - 0.5) * lx - x + HALF_LN_2PI;
     result += 1.0 / (12.0 * x) - 1.0 / (360.0 * x * x2);
