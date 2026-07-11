@@ -830,9 +830,9 @@ llvm::parseReducerWorkItem(StringRef ToolName, StringRef Filename,
 
   auto MMM = std::make_unique<ReducerWorkItem>();
 
-  if (IsMIR) {
-    initializeTargetInfo();
+  initializeTargetInfo();
 
+  if (IsMIR) {
     auto FileOrErr = MemoryBuffer::getFileOrSTDIN(Filename, /*IsText=*/true);
     if (std::error_code EC = FileOrErr.getError()) {
       WithColor::error(errs(), ToolName) << EC.message() << '\n';
@@ -888,9 +888,6 @@ llvm::parseReducerWorkItem(StringRef ToolName, StringRef Filename,
     } else {
       IsBitcode = true;
       MMM->readBitcode(MemoryBufferRef(**MB), Ctxt, ToolName);
-
-      if (MMM->LTOInfo->IsThinLTO && MMM->LTOInfo->EnableSplitLTOUnit)
-        initializeTargetInfo();
     }
 
     if (MMM->LTOInfo)
