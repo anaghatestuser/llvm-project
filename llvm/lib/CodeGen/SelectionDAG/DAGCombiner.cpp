@@ -18092,6 +18092,12 @@ SDValue DAGCombiner::visitBITCAST(SDNode *N) {
   //     (xor (bitcast cst) (build_pair flipbit, flipbit))
   if (N0.getOpcode() == ISD::FCOPYSIGN && N0->hasOneUse() &&
       isa<ConstantFPSDNode>(N0.getOperand(0)) && VT.isInteger() &&
+      !VT.isVector() && N0.getOperand(1).getOpcode() == ISD::FNEG &&
+      TLI.isOperationLegalOrCustom(ISD::FCOPYSIGN, N0.getValueType()))
+    return SDValue();
+
+  if (N0.getOpcode() == ISD::FCOPYSIGN && N0->hasOneUse() &&
+      isa<ConstantFPSDNode>(N0.getOperand(0)) && VT.isInteger() &&
       !VT.isVector()) {
     unsigned OrigXWidth = N0.getOperand(1).getValueSizeInBits();
     EVT IntXVT = EVT::getIntegerVT(*DAG.getContext(), OrigXWidth);

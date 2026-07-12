@@ -5707,9 +5707,9 @@ define double @v_exp2_fneg_f64(double %in) #0 {
 ; SI-SDAG:       ; %bb.0:
 ; SI-SDAG-NEXT:    s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
 ; SI-SDAG-NEXT:    v_xor_b32_e32 v6, 0x80000000, v1
-; SI-SDAG-NEXT:    s_brev_b32 s4, -2
+; SI-SDAG-NEXT:    s_brev_b32 s6, -2
 ; SI-SDAG-NEXT:    v_mov_b32_e32 v2, 0x43300000
-; SI-SDAG-NEXT:    v_bfi_b32 v3, s4, v2, v6
+; SI-SDAG-NEXT:    v_bfi_b32 v3, s6, v2, v6
 ; SI-SDAG-NEXT:    v_mov_b32_e32 v2, 0
 ; SI-SDAG-NEXT:    v_add_f64 v[4:5], -v[0:1], v[2:3]
 ; SI-SDAG-NEXT:    s_mov_b32 s4, -1
