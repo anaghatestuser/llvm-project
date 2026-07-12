@@ -596,9 +596,41 @@ public:
   }
 
   //===--------------------------------------------------------------------===//
-  // Other Instructions
+  // Compare Instructions
   //===--------------------------------------------------------------------===//
 
+  Value *CreateICmp(CmpInst::Predicate P, Value *LHS, Value *RHS,
+                    const Twine &Name = "") {
+    if (auto *V = Folder.FoldCmp(P, LHS, RHS))
+      return V;
+    return Insert(new ICmpInst(P, LHS, RHS), Name);
+  }
+
+  // Create a quiet floating-point comparison (i.e. one that raises an FP
+  // exception only in the case where an input is a signaling NaN).
+  // Note that this differs from CreateFCmpS only if IsFPConstrained is true.
+  Value *CreateFCmp(CmpInst::Predicate P, Value *LHS, Value *RHS,
+                    const Twine &Name = "", MDNode *FPMathTag = nullptr) {
+    return CreateFCmpHelper(P, LHS, RHS, Name, FPMathTag, {}, false);
+  }
+
+  mlir::Value createCmp(CmpInst::Predicate Pred, mlir::Value lhs, mlir::Value rhs,
+                   const Twine &name = "", MDNode *FPMathTag = nullptr) {
+    return CmpInst::isFPPredicate(Pred)
+               ? CreateFCmp(Pred, LHS, RHS, Name, FPMathTag)
+               : CreateICmp(Pred, LHS, RHS, Name);
+  }
+
+private:
+  // Helper routine to create either a signaling or a quiet FP comparison.
+  mlir::Value *CreateFCmpHelper(CmpInst::Predicate P, Value *LHS, Value *RHS,
+                                   const Twine &Name, MDNode *FPMathTag,
+                                   FMFSource FMFSource, bool IsSignaling);
+
+  //===--------------------------------------------------------------------===//
+  // Other Instructions
+  //===--------------------------------------------------------------------===//
+public:
   mlir::Value createExtractElement(mlir::Location loc, mlir::Value vec,
                                    uint64_t idx) {
     mlir::Value idxVal =
