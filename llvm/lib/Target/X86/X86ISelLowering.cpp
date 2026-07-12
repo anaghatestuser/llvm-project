@@ -8091,29 +8091,23 @@ static SDValue EltsFromConsecutiveLoads(EVT VT, ArrayRef<SDValue> Elts,
     if (WideEltBits != 0) {
       MVT WideEltVT = MVT::getIntegerVT(WideEltBits);
       MVT SrcEltVT = MVT::getIntegerVT(BaseSizeInBits);
-      // VTRUNC writes the truncated values to the low lanes of an xmm with
-      // zero padding above.
-      MVT TruncDstVT = MVT::getVectorVT(SrcEltVT, 128 / BaseSizeInBits);
-      unsigned TruncDstLanes = TruncDstVT.getVectorNumElements();
-      MVT ConcatVT = MVT::getVectorVT(SrcEltVT, NumElems);
-      if (NumElems > TruncDstLanes && !TLI.isTypeLegal(ConcatVT))
-        return SDValue();
-      // Try wider register sizes first.
+      // Each piece truncates to its narrowest legal vector. The truncate
+      // combines and lowering pick the final narrowing from there.
       for (unsigned WideRegBits : {512u, 256u, 128u}) {
         unsigned LanesPerWideLoad = WideRegBits / WideEltBits;
         if (LanesPerWideLoad < 2 || NumElems % LanesPerWideLoad != 0)
           continue;
-        if (LanesPerWideLoad > TruncDstLanes)
-          continue; // VTRUNC dest must hold all good lanes of one piece.
+        unsigned PieceEltBits =
+            std::max(BaseSizeInBits, 128 / LanesPerWideLoad);
+        MVT PieceEltVT = MVT::getIntegerVT(PieceEltBits);
         MVT WideVT = MVT::getVectorVT(WideEltVT, LanesPerWideLoad);
-        if (!TLI.isTypeLegal(WideVT) || !TLI.isTypeLegal(TruncDstVT))
+        MVT PieceVT = MVT::getVectorVT(PieceEltVT, LanesPerWideLoad);
+        MVT ConcatVT = MVT::getVectorVT(PieceEltVT, NumElems);
+        MVT TruncVT = MVT::getVectorVT(SrcEltVT, NumElems);
+        if (!TLI.isTypeLegal(WideVT) || !TLI.isTypeLegal(PieceVT) ||
+            !TLI.isTypeLegal(ConcatVT) || !TLI.isTypeLegal(TruncVT))
           continue;
         unsigned NumWideLoads = NumElems / LanesPerWideLoad;
-        // VTRUNC has no non-AVX-512 lowering so the i16 to i8 form needs BWI.
-        bool Partial = LanesPerWideLoad != TruncDstLanes;
-        if (Partial && (!Subtarget.hasAVX512() ||
-                        (WideEltBits == 16 && !Subtarget.hasBWI())))
-          continue;
         unsigned BytesPerWideLoad = WideRegBits / 8;
         auto MMOFlags = LDBase->getMemOperand()->getFlags();
         SDValue BasePtr = LDBase->getBasePtr();
@@ -8130,32 +8124,14 @@ static SDValue EltsFromConsecutiveLoads(EVT VT, ArrayRef<SDValue> Elts,
           for (auto *LD : Loads)
             if (LD)
               DAG.makeEquivalentMemoryOrdering(LD, Ld);
-          unsigned TruncOp = Partial ? X86ISD::VTRUNC : ISD::TRUNCATE;
-          Pieces.push_back(DAG.getNode(TruncOp, DL, TruncDstVT, Ld));
+          Pieces.push_back(DAG.getNode(ISD::TRUNCATE, DL, PieceVT, Ld));
         }
-        // Pairwise shuffle the low halves until each piece is full.
-        if (Partial) {
-          unsigned GoodLanes = LanesPerWideLoad;
-          while (Pieces.size() > 1 && GoodLanes < TruncDstLanes) {
-            assert((TruncDstLanes % GoodLanes) == 0 &&
-                   "Illegal VTRUNC packing");
-            SmallVector<SDValue, 8> Next;
-            SmallVector<int, 16> Mask(TruncDstLanes, -1);
-            for (unsigned I = 0; I != GoodLanes; ++I) {
-              Mask[I] = I;
-              Mask[GoodLanes + I] = TruncDstLanes + I;
-            }
-            for (unsigned J = 0, E = Pieces.size() - 1; J < E; J += 2)
-              Next.push_back(DAG.getVectorShuffle(TruncDstVT, DL, Pieces[J],
-                                                  Pieces[J + 1], Mask));
-            Pieces = std::move(Next);
-            GoodLanes *= 2;
-          }
-        }
-        if (Pieces.size() == 1)
-          return DAG.getBitcast(VT, Pieces[0]);
-
-        SDValue Result = DAG.getNode(ISD::CONCAT_VECTORS, DL, ConcatVT, Pieces);
+        SDValue Result = Pieces[0];
+        if (Pieces.size() > 1)
+          Result = DAG.getNode(ISD::CONCAT_VECTORS, DL, ConcatVT, Pieces);
+        // Pieces may have stopped wider than the source width. Finish here.
+        if (PieceEltBits != BaseSizeInBits)
+          Result = DAG.getNode(ISD::TRUNCATE, DL, TruncVT, Result);
         return DAG.getBitcast(VT, Result);
       }
     }
@@ -55868,6 +55844,70 @@ static SDValue detectPMADDUBSW(SDValue In, EVT VT, SelectionDAG &DAG,
                           PMADDBuilder);
 }
 
+// Fold trunc(concat(trunc(x0), trunc(x1), ...)) -> shuffle(vtrunc(x0), ...).
+// A truncate of the concat narrows twice. VTRUNC narrows each source straight
+// to its final sub-128-bit width leaving only the shuffles.
+static SDValue combineTruncateOfConcat(SDValue Src, EVT VT, const SDLoc &DL,
+                                       SelectionDAG &DAG,
+                                       const X86Subtarget &Subtarget) {
+  if (!Subtarget.hasAVX512() || !VT.isVector() || !Src.hasOneUse())
+    return SDValue();
+
+  SmallVector<SDValue, 4> Ops;
+  if (!collectConcatOps(Src.getNode(), Ops, DAG) || Ops.size() < 2 ||
+      !isPowerOf2_32(Ops.size()))
+    return SDValue();
+
+  // Every piece must be a truncate from one common source type.
+  using namespace SDPatternMatch;
+  EVT InVT = Ops[0].getOperand(0).getValueType();
+  if (!all_of(Ops, [InVT](SDValue Op) {
+        return sd_match(Op, m_OneUse(m_Trunc(m_SpecificVT(InVT))));
+      }))
+    return SDValue();
+
+  // VTRUNC writes to the low lanes of an xmm, so it only helps when a piece is
+  // narrower than that. It needs a 512-bit source (or 256 with VLX), and BWI
+  // for the i16 to i8 form.
+  unsigned InBits = InVT.getSizeInBits();
+  unsigned PieceLanes = InVT.getVectorNumElements();
+  MVT DstEltVT = MVT::getIntegerVT(VT.getScalarSizeInBits());
+  unsigned TruncDstLanes = 128 / DstEltVT.getSizeInBits();
+  if (PieceLanes >= TruncDstLanes ||
+      (InBits != 512 && !(InBits == 256 && Subtarget.hasVLX())) ||
+      (InVT.getScalarSizeInBits() == 16 && !Subtarget.hasBWI()))
+    return SDValue();
+
+  MVT TruncDstVT = MVT::getVectorVT(DstEltVT, TruncDstLanes);
+  SmallVector<SDValue, 8> Pieces;
+  for (SDValue Op : Ops)
+    Pieces.push_back(
+        DAG.getNode(X86ISD::VTRUNC, DL, TruncDstVT, Op.getOperand(0)));
+
+  // Pairwise shuffle the low halves until each piece is full.
+  unsigned GoodLanes = PieceLanes;
+  while (Pieces.size() > 1 && GoodLanes < TruncDstLanes) {
+    assert((TruncDstLanes % GoodLanes) == 0 && "Illegal VTRUNC packing");
+    SmallVector<SDValue, 8> Next;
+    SmallVector<int, 16> Mask(TruncDstLanes, -1);
+    for (unsigned I = 0; I != GoodLanes; ++I) {
+      Mask[I] = I;
+      Mask[GoodLanes + I] = TruncDstLanes + I;
+    }
+    for (unsigned J = 0, E = Pieces.size() - 1; J < E; J += 2)
+      Next.push_back(
+          DAG.getVectorShuffle(TruncDstVT, DL, Pieces[J], Pieces[J + 1], Mask));
+    Pieces = std::move(Next);
+    GoodLanes *= 2;
+  }
+  if (Pieces.size() == 1)
+    return DAG.getBitcast(VT, Pieces[0]);
+
+  MVT ConcatVT = MVT::getVectorVT(DstEltVT, Pieces.size() * TruncDstLanes);
+  return DAG.getBitcast(VT,
+                        DAG.getNode(ISD::CONCAT_VECTORS, DL, ConcatVT, Pieces));
+}
+
 static SDValue combineTruncate(SDNode *N, SelectionDAG &DAG,
                                const X86Subtarget &Subtarget) {
   EVT VT = N->getValueType(0);
@@ -55889,6 +55929,10 @@ static SDValue combineTruncate(SDNode *N, SelectionDAG &DAG,
 
   // Try to combine PMULHUW/PMULHW for vXi16.
   if (SDValue V = combinePMULH(Src, VT, DL, DAG, Subtarget))
+    return V;
+
+  // Try to combine a truncate of concatenated truncates.
+  if (SDValue V = combineTruncateOfConcat(Src, VT, DL, DAG, Subtarget))
     return V;
 
   // Fold trunc(srl(load(p),amt)) -> load(p+amt/8)

@@ -220,52 +220,52 @@ define void @test_maskz_store_v192i8(ptr %p0, <192 x i1> %mask) nounwind {
 ; CHECK-NEXT:    vpbroadcastb {{.*#+}} zmm1 = [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
 ; CHECK-NEXT:    vptestmb %zmm1, %zmm0, %k1
 ; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm0
-; CHECK-NEXT:    vpmovqb %zmm0, %xmm0
-; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm2
-; CHECK-NEXT:    vpmovqb %zmm2, %xmm2
-; CHECK-NEXT:    vinserti128 $1, %xmm2, %ymm0, %ymm0
 ; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm2
 ; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm3
 ; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm4
-; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm5
-; CHECK-NEXT:    vpmovqb %zmm3, %xmm3
-; CHECK-NEXT:    vpmovqb %zmm5, %xmm5
-; CHECK-NEXT:    vinserti128 $1, %xmm5, %ymm3, %ymm3
-; CHECK-NEXT:    vinserti64x4 $1, %ymm0, %zmm3, %zmm0
-; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm3
-; CHECK-NEXT:    vpmovqb %zmm3, %xmm3
-; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm5
-; CHECK-NEXT:    vpmovqb %zmm5, %xmm5
-; CHECK-NEXT:    vinserti128 $1, %xmm5, %ymm3, %ymm3
 ; CHECK-NEXT:    vpmovqb %zmm2, %xmm2
 ; CHECK-NEXT:    vpmovqb %zmm4, %xmm4
 ; CHECK-NEXT:    vinserti128 $1, %xmm4, %ymm2, %ymm2
-; CHECK-NEXT:    vinserti64x4 $1, %ymm3, %zmm2, %zmm2
-; CHECK-NEXT:    vpunpcklqdq {{.*#+}} zmm0 = zmm2[0],zmm0[0],zmm2[2],zmm0[2],zmm2[4],zmm0[4],zmm2[6],zmm0[6]
+; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm4
+; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm5
+; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm6
+; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm7
+; CHECK-NEXT:    vpmovqb %zmm5, %xmm5
+; CHECK-NEXT:    vpmovqb %zmm7, %xmm7
+; CHECK-NEXT:    vinserti128 $1, %xmm7, %ymm5, %ymm5
+; CHECK-NEXT:    vinserti64x4 $1, %ymm2, %zmm5, %zmm2
+; CHECK-NEXT:    vpmovqb %zmm0, %xmm0
+; CHECK-NEXT:    vpmovqb %zmm3, %xmm3
+; CHECK-NEXT:    vinserti128 $1, %xmm3, %ymm0, %ymm0
+; CHECK-NEXT:    vpmovqb %zmm4, %xmm3
+; CHECK-NEXT:    vpmovqb %zmm6, %xmm4
+; CHECK-NEXT:    vinserti128 $1, %xmm4, %ymm3, %ymm3
+; CHECK-NEXT:    vinserti64x4 $1, %ymm0, %zmm3, %zmm0
+; CHECK-NEXT:    vpunpcklqdq {{.*#+}} zmm0 = zmm0[0],zmm2[0],zmm0[2],zmm2[2],zmm0[4],zmm2[4],zmm0[6],zmm2[6]
 ; CHECK-NEXT:    vptestmb %zmm1, %zmm0, %k2
 ; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm0
-; CHECK-NEXT:    vpmovqb %zmm0, %xmm0
-; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm2
-; CHECK-NEXT:    vpmovqb %zmm2, %xmm2
-; CHECK-NEXT:    vinserti128 $1, %xmm2, %ymm0, %ymm0
 ; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm2
 ; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm3
 ; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm4
-; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm5
-; CHECK-NEXT:    vpmovqb %zmm3, %xmm3
-; CHECK-NEXT:    vpmovqb %zmm5, %xmm5
-; CHECK-NEXT:    vinserti128 $1, %xmm5, %ymm3, %ymm3
-; CHECK-NEXT:    vinserti64x4 $1, %ymm0, %zmm3, %zmm0
-; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm3
-; CHECK-NEXT:    vpmovqb %zmm3, %xmm3
-; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm5
-; CHECK-NEXT:    vpmovqb %zmm5, %xmm5
-; CHECK-NEXT:    vinserti128 $1, %xmm5, %ymm3, %ymm3
 ; CHECK-NEXT:    vpmovqb %zmm2, %xmm2
 ; CHECK-NEXT:    vpmovqb %zmm4, %xmm4
 ; CHECK-NEXT:    vinserti128 $1, %xmm4, %ymm2, %ymm2
-; CHECK-NEXT:    vinserti64x4 $1, %ymm3, %zmm2, %zmm2
-; CHECK-NEXT:    vpunpcklqdq {{.*#+}} zmm0 = zmm2[0],zmm0[0],zmm2[2],zmm0[2],zmm2[4],zmm0[4],zmm2[6],zmm0[6]
+; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm4
+; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm5
+; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm6
+; CHECK-NEXT:    vmovdqu64 {{[0-9]+}}(%rsp), %zmm7
+; CHECK-NEXT:    vpmovqb %zmm5, %xmm5
+; CHECK-NEXT:    vpmovqb %zmm7, %xmm7
+; CHECK-NEXT:    vinserti128 $1, %xmm7, %ymm5, %ymm5
+; CHECK-NEXT:    vinserti64x4 $1, %ymm2, %zmm5, %zmm2
+; CHECK-NEXT:    vpmovqb %zmm0, %xmm0
+; CHECK-NEXT:    vpmovqb %zmm3, %xmm3
+; CHECK-NEXT:    vinserti128 $1, %xmm3, %ymm0, %ymm0
+; CHECK-NEXT:    vpmovqb %zmm4, %xmm3
+; CHECK-NEXT:    vpmovqb %zmm6, %xmm4
+; CHECK-NEXT:    vinserti128 $1, %xmm4, %ymm3, %ymm3
+; CHECK-NEXT:    vinserti64x4 $1, %ymm0, %zmm3, %zmm0
+; CHECK-NEXT:    vpunpcklqdq {{.*#+}} zmm0 = zmm0[0],zmm2[0],zmm0[2],zmm2[2],zmm0[4],zmm2[4],zmm0[6],zmm2[6]
 ; CHECK-NEXT:    vptestmb %zmm1, %zmm0, %k3
 ; CHECK-NEXT:    vpxor %xmm0, %xmm0, %xmm0
 ; CHECK-NEXT:    vmovdqu8 %zmm0, 64(%rdi) {%k3}

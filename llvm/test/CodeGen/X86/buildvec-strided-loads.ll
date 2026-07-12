@@ -88,23 +88,18 @@ define <16 x i8> @buildvec_v16i8_stride8(ptr %p) {
 define <16 x i8> @buildvec_v16i8_stride4(ptr %p) {
 ; AVX2-LABEL: buildvec_v16i8_stride4:
 ; AVX2:       # %bb.0:
-; AVX2-NEXT:    movzbl (%rdi), %eax
-; AVX2-NEXT:    vmovd %eax, %xmm0
-; AVX2-NEXT:    vpinsrb $1, 4(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $2, 8(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $3, 12(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $4, 16(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $5, 20(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $6, 24(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $7, 28(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $8, 32(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $9, 36(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $10, 40(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $11, 44(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $12, 48(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $13, 52(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $14, 56(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $15, 60(%rdi), %xmm0, %xmm0
+; AVX2-NEXT:    vmovdqu (%rdi), %ymm0
+; AVX2-NEXT:    vmovdqu 32(%rdi), %ymm1
+; AVX2-NEXT:    vmovdqa {{.*#+}} ymm2 = [0,1,4,5,8,9,12,13,8,9,12,13,12,13,14,15,16,17,20,21,24,25,28,29,24,25,28,29,28,29,30,31]
+; AVX2-NEXT:    vpshufb %ymm2, %ymm1, %ymm1
+; AVX2-NEXT:    vpermq {{.*#+}} ymm1 = ymm1[0,2,2,3]
+; AVX2-NEXT:    vpshufb %ymm2, %ymm0, %ymm0
+; AVX2-NEXT:    vpermq {{.*#+}} ymm0 = ymm0[0,2,2,3]
+; AVX2-NEXT:    vinserti128 $1, %xmm1, %ymm0, %ymm0
+; AVX2-NEXT:    vpand {{\.?LCPI[0-9]+_[0-9]+}}(%rip), %ymm0, %ymm0
+; AVX2-NEXT:    vextracti128 $1, %ymm0, %xmm1
+; AVX2-NEXT:    vpackuswb %xmm1, %xmm0, %xmm0
+; AVX2-NEXT:    vzeroupper
 ; AVX2-NEXT:    retq
 ;
 ; AVX512-LABEL: buildvec_v16i8_stride4:
@@ -211,25 +206,22 @@ define <8 x i16> @buildvec_v8i16_stride4(ptr %p) {
 define <16 x i16> @buildvec_v16i16_stride8(ptr %p) {
 ; AVX2-LABEL: buildvec_v16i16_stride8:
 ; AVX2:       # %bb.0:
-; AVX2-NEXT:    movzwl 64(%rdi), %eax
-; AVX2-NEXT:    vmovd %eax, %xmm0
-; AVX2-NEXT:    vpinsrw $1, 72(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrw $2, 80(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrw $3, 88(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrw $4, 96(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrw $5, 104(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrw $6, 112(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrw $7, 120(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    movzwl (%rdi), %eax
-; AVX2-NEXT:    vmovd %eax, %xmm1
-; AVX2-NEXT:    vpinsrw $1, 8(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrw $2, 16(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrw $3, 24(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrw $4, 32(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrw $5, 40(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrw $6, 48(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrw $7, 56(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vinserti128 $1, %xmm0, %ymm1, %ymm0
+; AVX2-NEXT:    vmovups (%rdi), %xmm0
+; AVX2-NEXT:    vmovups 32(%rdi), %xmm1
+; AVX2-NEXT:    vmovups 64(%rdi), %xmm2
+; AVX2-NEXT:    vmovups 96(%rdi), %xmm3
+; AVX2-NEXT:    vshufps {{.*#+}} xmm3 = xmm3[0,2],mem[0,2]
+; AVX2-NEXT:    vshufps {{.*#+}} xmm2 = xmm2[0,2],mem[0,2]
+; AVX2-NEXT:    vinsertf128 $1, %xmm3, %ymm2, %ymm2
+; AVX2-NEXT:    vmovdqa {{.*#+}} ymm3 = [0,1,4,5,8,9,12,13,8,9,12,13,12,13,14,15,16,17,20,21,24,25,28,29,24,25,28,29,28,29,30,31]
+; AVX2-NEXT:    vpshufb %ymm3, %ymm2, %ymm2
+; AVX2-NEXT:    vpermq {{.*#+}} ymm2 = ymm2[0,2,2,3]
+; AVX2-NEXT:    vshufps {{.*#+}} xmm1 = xmm1[0,2],mem[0,2]
+; AVX2-NEXT:    vshufps {{.*#+}} xmm0 = xmm0[0,2],mem[0,2]
+; AVX2-NEXT:    vinsertf128 $1, %xmm1, %ymm0, %ymm0
+; AVX2-NEXT:    vpshufb %ymm3, %ymm0, %ymm0
+; AVX2-NEXT:    vpermq {{.*#+}} ymm0 = ymm0[0,2,2,3]
+; AVX2-NEXT:    vinserti128 $1, %xmm2, %ymm0, %ymm0
 ; AVX2-NEXT:    retq
 ;
 ; AVX512-LABEL: buildvec_v16i16_stride8:
@@ -294,41 +286,26 @@ define <16 x i16> @buildvec_v16i16_stride8(ptr %p) {
 define <32 x i8> @buildvec_v32i8_stride4(ptr %p) {
 ; AVX2-LABEL: buildvec_v32i8_stride4:
 ; AVX2:       # %bb.0:
-; AVX2-NEXT:    movzbl 64(%rdi), %eax
-; AVX2-NEXT:    vmovd %eax, %xmm0
-; AVX2-NEXT:    vpinsrb $1, 68(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $2, 72(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $3, 76(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $4, 80(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $5, 84(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $6, 88(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $7, 92(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $8, 96(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $9, 100(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $10, 104(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $11, 108(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $12, 112(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $13, 116(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $14, 120(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    vpinsrb $15, 124(%rdi), %xmm0, %xmm0
-; AVX2-NEXT:    movzbl (%rdi), %eax
-; AVX2-NEXT:    vmovd %eax, %xmm1
-; AVX2-NEXT:    vpinsrb $1, 4(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrb $2, 8(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrb $3, 12(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrb $4, 16(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrb $5, 20(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrb $6, 24(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrb $7, 28(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrb $8, 32(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrb $9, 36(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrb $10, 40(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrb $11, 44(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrb $12, 48(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrb $13, 52(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrb $14, 56(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vpinsrb $15, 60(%rdi), %xmm1, %xmm1
-; AVX2-NEXT:    vinserti128 $1, %xmm0, %ymm1, %ymm0
+; AVX2-NEXT:    vmovdqu (%rdi), %ymm0
+; AVX2-NEXT:    vmovdqu 32(%rdi), %ymm1
+; AVX2-NEXT:    vmovdqu 64(%rdi), %ymm2
+; AVX2-NEXT:    vmovdqu 96(%rdi), %ymm3
+; AVX2-NEXT:    vmovdqa {{.*#+}} ymm4 = [0,1,4,5,8,9,12,13,8,9,12,13,12,13,14,15,16,17,20,21,24,25,28,29,24,25,28,29,28,29,30,31]
+; AVX2-NEXT:    vpshufb %ymm4, %ymm3, %ymm3
+; AVX2-NEXT:    vpermq {{.*#+}} ymm3 = ymm3[0,2,2,3]
+; AVX2-NEXT:    vpshufb %ymm4, %ymm2, %ymm2
+; AVX2-NEXT:    vpermq {{.*#+}} ymm2 = ymm2[0,2,2,3]
+; AVX2-NEXT:    vinserti128 $1, %xmm3, %ymm2, %ymm2
+; AVX2-NEXT:    vpbroadcastw {{.*#+}} ymm3 = [255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255]
+; AVX2-NEXT:    vpand %ymm3, %ymm2, %ymm2
+; AVX2-NEXT:    vpshufb %ymm4, %ymm1, %ymm1
+; AVX2-NEXT:    vpermq {{.*#+}} ymm1 = ymm1[0,2,2,3]
+; AVX2-NEXT:    vpshufb %ymm4, %ymm0, %ymm0
+; AVX2-NEXT:    vpermq {{.*#+}} ymm0 = ymm0[0,2,2,3]
+; AVX2-NEXT:    vinserti128 $1, %xmm1, %ymm0, %ymm0
+; AVX2-NEXT:    vpand %ymm3, %ymm0, %ymm0
+; AVX2-NEXT:    vpackuswb %ymm2, %ymm0, %ymm0
+; AVX2-NEXT:    vpermq {{.*#+}} ymm0 = ymm0[0,2,1,3]
 ; AVX2-NEXT:    retq
 ;
 ; AVX512-LABEL: buildvec_v32i8_stride4:
