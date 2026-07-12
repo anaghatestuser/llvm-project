@@ -472,12 +472,37 @@ private:
   /// \returns true if this MI is a rewrite candidate.
   bool isRewriteCandidate(MachineInstr *MI) const;
 
+  /// The coarse set of copy insertion points required to rewrite a single MFMA
+  /// candidate to AGPR form.  This is shared analysis: initHeuristics uses it
+  /// to estimate copy cost and rewrite uses it to materialize the copies, so
+  /// both derive their copy decisions from one query and cannot drift apart.
+  struct MFMACopyPlan {
+    /// Case 1: reaching defs of the src2 operand that require a copy.
+    SmallSetVector<MachineInstr *, 8> Src2DefsNeedingCopy;
+    /// Case 2: reaching uses of the dst operand that require a copy (includes
+    /// non-rewritten MAI users; excludes group members).
+    SmallSetVector<MachineOperand *, 8> DstUsesNeedingCopy;
+    /// Case 3: non-MAI reaching defs of the dst reaching uses that require a
+    /// copy.
+    SmallSetVector<MachineInstr *, 8> DstUseDefsNeedingCopy;
+  };
+
+  /// Compute the coarse copy insertion points needed to rewrite \p MI to AGPR
+  /// form, given the candidate group (\p GroupSet / \p Src2Regs) and whether
+  /// src2 must remain VGPR (\p Src2NeedsVGPR).  Pure analysis: does not modify
+  /// the IR.  Does not apply initHeuristics's src2 self-def filter; callers add
+  /// finer filtering as needed.
+  MFMACopyPlan
+  analyzeCopyPoints(MachineInstr *MI,
+                    const SmallSetVector<MachineInstr *, 16> &GroupSet,
+                    const DenseSet<Register> &Src2Regs, bool Src2NeedsVGPR);
+
   /// Returns true if the src2 reaching defs \p DefIdxs of \p Src2Reg have a
-  /// conflict that prevents safe bridge-copy insertion after non-MAI defs.
+  /// conflict that prevents safe bridge-copy insertion after non-MFMA defs.
   ///
   /// rewrite()'s design principle for src2: instead of reclassifying Src2Reg
   /// to AGPR directly, Case 1 creates a fresh VGPR %MappedReg and inserts a
-  /// bridge COPY (Src2Reg → %MappedReg) after each non-MAI reaching def.  The
+  /// bridge COPY (Src2Reg → %MappedReg) after each non-MFMA reaching def.  The
   /// MFMA's src2 operand is then replaced with %MappedReg, which rewrite()
   /// subsequently reclassifies to AGPR.  This preserves Src2Reg's VGPR class
   /// for non-MFMA users while giving the MFMA an AGPR-class src2.
@@ -485,17 +510,17 @@ private:
   /// For this strategy to be correct, every bridge COPY must produce a
   /// well-defined %MappedReg at every src2 use site.  Two conditions break
   /// this requirement:
-  /// Check 1: if a MAI def dominates a non-MAI def, the bridge copy after the
-  /// non-MAI def would need to partially update an already-AGPR register —
+  /// Check 1: if an MFMA def dominates a non-MFMA def, the bridge copy after
+  /// the non-MFMA def would need to partially update an already-AGPR register —
   /// illegal for rewrite()'s COPY model.
-  /// Early-safe return: if all (MAI, non-MAI) pairs are parallel in the CFG
-  /// and every MAI def is itself a candidate, the non-MAI defs can be bridged
+  /// Early-safe return: if all (MFMA, non-MFMA) pairs are parallel in the CFG
+  /// and every MFMA def is itself a candidate, the non-MFMA defs can be bridged
   /// without conflict; Check 2 is skipped.
   /// Check 2: on every path from the entry to a use of \p Src2Reg, some bridge
-  /// block in \p BridgeBlocks (a non-MAI def block of Src2Reg, where a bridge
+  /// block in \p BridgeBlocks (a non-MFMA def block of Src2Reg, where a bridge
   /// copy is inserted) must be crossed; otherwise %MappedReg is undefined on
   /// that path.  \p BridgeBlocks is precomputed in computeExclusionSet as the
-  /// union, over all candidates sharing Src2Reg, of the non-MAI reaching-def
+  /// union, over all candidates sharing Src2Reg, of the non-MFMA reaching-def
   /// blocks of their src2 — this is what rewrite() actually inserts copies
   /// after, so a single candidate's own reaching defs are not enough.
   bool hasSrc2BridgeConflict(
@@ -521,7 +546,7 @@ private:
   /// Compute the set of rewrite candidates in \p RewriteSet that must be
   /// excluded from rewriting due to src2 dominance conflicts or dst subreg
   /// conflicts.  Exclusion propagates forward (dst→src2 chain) and backward
-  /// (MAI reaching-defs of a conflicted src2).  No IR is mutated.
+  /// (MFMA reaching-defs of a conflicted src2).  No IR is mutated.
   SmallPtrSet<MachineInstr *, 16>
   computeExclusionSet(const SmallSetVector<MachineInstr *, 16> &RewriteSet);
 
@@ -541,13 +566,12 @@ private:
 
   /// Returns true if any reaching def of src2 (\p Src2ReachingDefs) has a use
   /// that requires the def to stay in VGPR form: any use that is not a COPY and
-  /// not a non-excluded MFMA candidate (in \p RewriteSet but not in \p
-  /// ExcludedMFMAs). Excluded MFMAs are not being rewritten, so their src2
-  /// cannot be reclassified to AGPR.
+  /// not a rewritable MFMA candidate in \p RewriteSet. Excluded MFMAs have
+  /// already been removed from \p RewriteSet, so membership alone identifies a
+  /// candidate whose result will be reclassified to AGPR.
   bool
   hasUseRequiringVGPR(ArrayRef<SlotIndex> Src2ReachingDefs,
-                      const SmallSetVector<MachineInstr *, 16> &RewriteSet,
-                      const SmallPtrSetImpl<MachineInstr *> &ExcludedMFMAs);
+                      const SmallSetVector<MachineInstr *, 16> &RewriteSet);
 
 public:
   bool initGCNSchedStage() override;

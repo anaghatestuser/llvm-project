@@ -2376,7 +2376,8 @@ static bool isAgnosticSubregWriter(const MachineInstr *MI) {
 
 /// Returns true if reaching def \p RD will be in AGPR form after the rewrite
 /// and so needs no bridge copy: a candidate MFMA in \p RewriteSet, an
-/// AV_MOV_*_IMM_PSEUDO, or a copy from a candidate src2 reg in \p CandSrc2Regs.
+/// AV_MOV_*_IMM_PSEUDO, or a COPY whose source is a candidate src2 reg in
+/// \p CandSrc2Regs.
 /// A non-candidate MFMA stays in VGPR form and still needs a bridge.
 static bool isReachingDefAGPRForm(
     MachineInstr *RD, const SmallSetVector<MachineInstr *, 16> &RewriteSet,
@@ -2393,18 +2394,13 @@ static bool isReachingDefAGPRForm(
 
 bool RewriteMFMAFormStage::hasUseRequiringVGPR(
     ArrayRef<SlotIndex> Src2ReachingDefs,
-    const SmallSetVector<MachineInstr *, 16> &RewriteSet,
-    const SmallPtrSetImpl<MachineInstr *> &ExcludedMFMAs) {
+    const SmallSetVector<MachineInstr *, 16> &RewriteSet) {
   for (SlotIndex RDIdx : Src2ReachingDefs) {
     const MachineInstr *RD = DAG.LIS->getInstructionFromIndex(RDIdx);
-    // If RD is a non-excluded MFMA candidate, its dst will be reclassified to
-    // AGPR and Case 2 will insert vreg bridge copies for all non-MAI uses of
-    // its dst. Those uses therefore do not impose a VGPR constraint on src2.
-    // The !ExcludedMFMAs.count(RD) guard is defensive:
-    // propagateExclusionForward ensures that if an excluded MFMA's dst is used
-    // as src2, the consumer MFMA is also excluded and hasUseRequiringVGPR is
-    // never called for it.
-    if (TII->isMAI(*RD) && RewriteSet.contains(RD) && !ExcludedMFMAs.count(RD))
+    // A rewritable candidate's dst becomes AGPR and Case 2 bridges its non-MAI
+    // uses, so it imposes no VGPR constraint on src2. Excluded MFMAs are no
+    // longer in RewriteSet.
+    if (TII->isMAI(*RD) && RewriteSet.contains(RD))
       continue;
     SmallVector<MachineOperand *, 8> ReachingUses;
     findReachingUses(RD, DAG.LIS, ReachingUses);
@@ -2412,8 +2408,7 @@ bool RewriteMFMAFormStage::hasUseRequiringVGPR(
       const MachineInstr *UseMI = UseMO->getParent();
       if (UseMI->isCopy())
         continue;
-      if (TII->isMAI(*UseMI) && RewriteSet.contains(UseMI) &&
-          !ExcludedMFMAs.count(UseMI))
+      if (TII->isMAI(*UseMI) && RewriteSet.contains(UseMI))
         continue;
       return true;
     }
@@ -2457,40 +2452,40 @@ bool RewriteMFMAFormStage::hasSrc2BridgeConflict(
     const SmallPtrSetImpl<const MachineBasicBlock *> &BridgeBlocks) const {
   auto &MDT = DAG.LIS->getDomTree();
 
-  SmallVector<MachineInstr *, 8> MAIMIs;
-  SmallVector<MachineInstr *, 8> NonMAIMIs;
+  SmallVector<MachineInstr *, 8> MFMADefs;
+  SmallVector<MachineInstr *, 8> NonMFMADefs;
   for (SlotIndex SI : DefIdxs) {
     MachineInstr *MI = DAG.LIS->getInstructionFromIndex(SI);
     if (TII->isMFMA(*MI))
-      MAIMIs.push_back(MI);
+      MFMADefs.push_back(MI);
     else
-      NonMAIMIs.push_back(MI);
+      NonMFMADefs.push_back(MI);
   }
 
-  if (NonMAIMIs.empty())
-    return false; // All reaching defs are MAI; no bridge copies needed.
+  if (NonMFMADefs.empty())
+    return false; // All reaching defs are MFMA; no bridge copies needed.
 
-  // Check 1: MAI def dominates non-MAI def (partial subreg overwrite).
-  // The MFMA first writes all lanes (AGPR), then a non-MAI instruction
-  // partially overwrites some lanes.  A bridge copy at the non-MAI def
+  // Check 1: MFMA def dominates non-MFMA def (partial subreg overwrite).
+  // The MFMA first writes all lanes (AGPR), then a non-MFMA instruction
+  // partially overwrites some lanes.  A bridge copy at the non-MFMA def
   // would read an already-AGPR register and must partially update it —
   // a read-modify-write that the bridge-copy mechanism cannot implement.
-  if (!MAIMIs.empty()) {
-    for (MachineInstr *M : MAIMIs)
-      for (MachineInstr *N : NonMAIMIs)
+  if (!MFMADefs.empty()) {
+    for (MachineInstr *M : MFMADefs)
+      for (MachineInstr *N : NonMFMADefs)
         if (MDT.dominates(M, N))
           return true;
 
-    // Early-safe return: if every (MAI, non-MAI) pair is parallel and every
-    // MAI def is itself a rewrite candidate, the rewrite is safe without
+    // Early-safe return: if every (MFMA, non-MFMA) pair is parallel and every
+    // MFMA def is itself a rewrite candidate, the rewrite is safe without
     // invoking Check 2.
     bool AllParallelAndCandidates = true;
-    for (MachineInstr *M : MAIMIs) {
+    for (MachineInstr *M : MFMADefs) {
       if (!isRewriteCandidate(M)) {
         AllParallelAndCandidates = false;
         break;
       }
-      for (MachineInstr *N : NonMAIMIs) {
+      for (MachineInstr *N : NonMFMADefs) {
         if (MDT.dominates(N, M)) {
           AllParallelAndCandidates = false;
           break;
@@ -2506,9 +2501,9 @@ bool RewriteMFMAFormStage::hasSrc2BridgeConflict(
   // Check 2: every entry->use path of Src2Reg must cross a bridge block (where
   // rewrite() inserts the bridge copy); otherwise %MappedReg is undefined on
   // the bypassing path.  BridgeBlocks (precomputed in computeExclusionSet) is
-  // the union of non-MAI *reaching-def* blocks of Src2Reg across all candidates
-  // sharing it -- see computeExclusionSet for why the whole-register union and
-  // reaching-def (not all-def) blocks are both required.
+  // the union of non-MFMA *reaching-def* blocks of Src2Reg across all
+  // candidates sharing it -- see computeExclusionSet for why the whole-register
+  // union and reaching-def (not all-def) blocks are both required.
   //
   // Bridge blocks must *jointly* cover every path: two blocks may each cover a
   // disjoint set of paths with neither dominating the use, so a plain dominance
@@ -2626,23 +2621,23 @@ bool RewriteMFMAFormStage::hasDstSubregConflict(Register DstReg,
 SmallPtrSet<MachineInstr *, 16> RewriteMFMAFormStage::computeExclusionSet(
     const SmallSetVector<MachineInstr *, 16> &RewriteSet) {
   // Per-MI checks run cheapest-first:
-  //   1. hasSrc2BridgeConflict: bridge COPY after non-MAI src2 def would be
-  //      a read-modify-write on AGPR (MAI def dominates non-MAI def), or
+  //   1. hasSrc2BridgeConflict: bridge COPY after non-MFMA src2 def would be
+  //      a read-modify-write on AGPR (MFMA def dominates non-MFMA def), or
   //      absent on some CFG path to a src2 use.
   //   2. hasDstSubregConflict: DstReg has non-MAI subreg writers that cannot
   //      be reclassified to AGPR.  Skipped when check 1 already forces
   //      exclusion (!HasConflict &&).
   // Exclusion propagates forward (dst→src2 chain via propagateExclusionForward)
-  // and backward (MAI reaching-defs of a conflicted src2).
+  // and backward (MFMA reaching-defs of a conflicted src2).
   SmallPtrSet<MachineInstr *, 16> ExcludedMFMAs;
 
-  // Precompute, per shared src2 register, the union of its non-MAI reaching-def
-  // blocks across all candidates -- exactly where rewrite() inserts bridge
-  // copies.  Check 2 needs the whole-register union, not one candidate's
-  // reaching defs, since a sibling candidate's def in another block also
-  // supplies a value to a shared use.  Reaching-def (not all-def) blocks are
-  // used so defs killed on a bypass path and entry IMPLICIT_DEFs stay excluded,
-  // keeping a genuine bypass reported as a conflict.
+  // Precompute, per shared src2 register, the union of its non-MFMA
+  // reaching-def blocks across all candidates -- exactly where rewrite()
+  // inserts bridge copies.  Check 2 needs the whole-register union, not one
+  // candidate's reaching defs, since a sibling candidate's def in another block
+  // also supplies a value to a shared use.  Reaching-def (not all-def) blocks
+  // are used so defs killed on a bypass path and entry IMPLICIT_DEFs stay
+  // excluded, keeping a genuine bypass reported as a conflict.
   DenseMap<Register, SmallPtrSet<const MachineBasicBlock *, 8>>
       Src2BridgeBlocks;
   for (MachineInstr *MI : RewriteSet) {
@@ -2686,13 +2681,13 @@ SmallPtrSet<MachineInstr *, 16> RewriteMFMAFormStage::computeExclusionSet(
       propagateExclusionForward(MI, ExcludedMFMAs);
     }
 
-    // Backward: exclude MAI reaching-defs that are themselves candidates.
+    // Backward: exclude MFMA reaching-defs that are themselves candidates.
     if (HasConflict) {
       for (SlotIndex SI : Src2Defs) {
         MachineInstr *DefMI = DAG.LIS->getInstructionFromIndex(SI);
         if (TII->isMFMA(*DefMI) && isRewriteCandidate(DefMI) &&
             ExcludedMFMAs.insert(DefMI).second) {
-          LLVM_DEBUG(dbgs() << "[computeExclusionSet] exclude MAI def "
+          LLVM_DEBUG(dbgs() << "[computeExclusionSet] exclude MFMA def "
                                "(backward from src2 dominance conflict): "
                             << *DefMI);
           propagateExclusionForward(DefMI, ExcludedMFMAs);
@@ -2703,39 +2698,92 @@ SmallPtrSet<MachineInstr *, 16> RewriteMFMAFormStage::computeExclusionSet(
   return ExcludedMFMAs;
 }
 
+RewriteMFMAFormStage::MFMACopyPlan RewriteMFMAFormStage::analyzeCopyPoints(
+    MachineInstr *MI, const SmallSetVector<MachineInstr *, 16> &GroupSet,
+    const DenseSet<Register> &Src2Regs, bool Src2NeedsVGPR) {
+  MFMACopyPlan Plan;
+
+  // Case 1: the reaching defs of the src2 operand that need a bridge copy.
+  // If src2 stays VGPR, every reaching def needs a copy; otherwise reaching
+  // defs already in AGPR form (group members, av-movs, group copies) don't.
+  MachineOperand *Src2 = TII->getNamedOperand(*MI, AMDGPU::OpName::src2);
+  if (Src2->isReg()) {
+    SmallVector<SlotIndex, 8> Src2ReachingDefs;
+    findReachingDefs(*Src2, DAG.LIS, Src2ReachingDefs);
+    for (SlotIndex RDIdx : Src2ReachingDefs) {
+      MachineInstr *RD = DAG.LIS->getInstructionFromIndex(RDIdx);
+      if (!Src2NeedsVGPR && isReachingDefAGPRForm(RD, GroupSet, Src2Regs, *TII))
+        continue;
+      Plan.Src2DefsNeedingCopy.insert(RD);
+    }
+  }
+
+  // Case 2 and Case 3: the reaching uses of the dst, and the non-MAI reaching
+  // defs of those reaching uses.  Group members read the AGPR result directly
+  // and need no copy.
+  SmallVector<MachineOperand *, 8> DstReachingUses;
+  findReachingUses(MI, DAG.LIS, DstReachingUses);
+  for (MachineOperand *RUOp : DstReachingUses) {
+    MachineInstr *UserMI = RUOp->getParent();
+    if (TII->isMAI(*UserMI) && GroupSet.contains(UserMI))
+      continue;
+
+    Plan.DstUsesNeedingCopy.insert(RUOp);
+
+    // Non-rewritten MAI: its defs aren't being reclassified.
+    if (TII->isMAI(*UserMI))
+      continue;
+
+    SmallVector<SlotIndex, 8> DstUsesReachingDefs;
+    findReachingDefs(*RUOp, DAG.LIS, DstUsesReachingDefs);
+    for (SlotIndex RDIndex : DstUsesReachingDefs) {
+      MachineInstr *RD = DAG.LIS->getInstructionFromIndex(RDIndex);
+      if (TII->isMAI(*RD))
+        continue;
+      Plan.DstUseDefsNeedingCopy.insert(RD);
+    }
+  }
+
+  return Plan;
+}
+
 bool RewriteMFMAFormStage::initHeuristics(
     std::vector<std::pair<MachineInstr *, unsigned>> &RewriteCands,
     DenseMap<MachineBasicBlock *, std::set<Register>> &CopyForUse,
     SmallPtrSetImpl<MachineInstr *> &CopyForDef) {
   bool Changed = false;
 
-  // Pass 1: collect candidate group.
-  // RewriteSet/CandSrc2Regs are needed by isReachingDefAGPRForm and
-  // hasUseRequiringVGPR; collect them before any setDesc/setRegClass changes.
+  // Pass 1: collect the candidate group (pre-exclusion).  RewriteSet is needed
+  // by computeExclusionSet; collect it before any setDesc/setRegClass changes.
   SmallSetVector<MachineInstr *, 16> RewriteSet;
-  DenseSet<Register> CandSrc2Regs;
-  for (MachineBasicBlock &MBB : MF) {
-    for (MachineInstr &MI : MBB) {
-      if (!isRewriteCandidate(&MI))
-        continue;
-      RewriteSet.insert(&MI);
-      MachineOperand *Src2 = TII->getNamedOperand(MI, AMDGPU::OpName::src2);
-      if (Src2 && Src2->isReg())
-        CandSrc2Regs.insert(Src2->getReg());
-    }
-  }
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &MI : MBB)
+      if (isRewriteCandidate(&MI))
+        RewriteSet.insert(&MI);
 
-  // Phase 1: identify candidates that cannot be safely rewritten.
+  // Drop candidates that cannot be safely rewritten.  computeExclusionSet needs
+  // the complete group, so remove them only after it returns.  The survivors
+  // are both the Pass 2 worklist and the "will be AGPR-form" set queried by
+  // isReachingDefAGPRForm / hasUseRequiringVGPR.
   SmallPtrSet<MachineInstr *, 16> ExcludedMFMAs =
       computeExclusionSet(RewriteSet);
+  for (MachineInstr *Excluded : ExcludedMFMAs) {
+    LLVM_DEBUG(dbgs() << "[initHeuristics] skip excluded MFMA: " << *Excluded);
+    RewriteSet.remove(Excluded);
+  }
 
-  // Pass 2: compute heuristics for non-excluded candidates.
+  // Build CandSrc2Regs post-exclusion: an excluded candidate's src2 stays VGPR,
+  // so keeping it would let isReachingDefAGPRForm wrongly treat a COPY from
+  // that reg as AGPR-form.  Matches rewrite()'s post-exclusion set.
+  DenseSet<Register> CandSrc2Regs;
   for (MachineInstr *MI : RewriteSet) {
-    if (ExcludedMFMAs.count(MI)) {
-      LLVM_DEBUG(dbgs() << "[initHeuristics] skip excluded MFMA: " << *MI);
-      continue;
-    }
+    MachineOperand *Src2 = TII->getNamedOperand(*MI, AMDGPU::OpName::src2);
+    if (Src2 && Src2->isReg())
+      CandSrc2Regs.insert(Src2->getReg());
+  }
 
+  // Pass 2: compute heuristics for the remaining (rewritable) candidates.
+  for (MachineInstr *MI : RewriteSet) {
     int ReplacementOp = AMDGPU::getMFMASrcCVDstAGPROp(MI->getOpcode());
     assert(ReplacementOp != -1);
 
@@ -2743,21 +2791,22 @@ bool RewriteMFMAFormStage::initHeuristics(
     MI->setDesc(TII->get(ReplacementOp));
 
     MachineOperand *Src2 = TII->getNamedOperand(*MI, AMDGPU::OpName::src2);
+
+    // Cache whether src2 must stay VGPR, then get the copy plan reused by
+    // rewrite().
+    bool Src2NeedsVGPR = false;
     if (Src2->isReg()) {
       SmallVector<SlotIndex, 8> Src2ReachingDefs;
       findReachingDefs(*Src2, DAG.LIS, Src2ReachingDefs);
+      Src2NeedsVGPR = hasUseRequiringVGPR(Src2ReachingDefs, RewriteSet);
+    }
+    Src2NeedsVGPRCache[MI] = Src2NeedsVGPR;
 
-      // If src2 has a use that must remain VGPR, it cannot be reclassified to
-      // AGPR.
-      bool Src2NeedsVGPR =
-          hasUseRequiringVGPR(Src2ReachingDefs, RewriteSet, ExcludedMFMAs);
-      Src2NeedsVGPRCache[MI] = Src2NeedsVGPR;
+    MFMACopyPlan Plan =
+        analyzeCopyPoints(MI, RewriteSet, CandSrc2Regs, Src2NeedsVGPR);
 
-      for (SlotIndex RDIdx : Src2ReachingDefs) {
-        MachineInstr *RD = DAG.LIS->getInstructionFromIndex(RDIdx);
-        if (!Src2NeedsVGPR &&
-            isReachingDefAGPRForm(RD, RewriteSet, CandSrc2Regs, *TII))
-          continue;
+    if (Src2->isReg()) {
+      for (MachineInstr *RD : Plan.Src2DefsNeedingCopy) {
         // If this reaching def writes into the src2 register itself (possibly
         // a partial subreg write), the def will be reclassified together with
         // src2 and does not need a bridge copy.
@@ -2770,39 +2819,13 @@ bool RewriteMFMAFormStage::initHeuristics(
     }
 
     MachineOperand &Dst = MI->getOperand(0);
-    SmallVector<MachineOperand *, 8> DstReachingUses;
 
-    findReachingUses(MI, DAG.LIS, DstReachingUses);
-
-    for (MachineOperand *RUOp : DstReachingUses) {
-      MachineInstr *UserMI = RUOp->getParent();
-      // Group members read the AGPR result directly.
-      if (TII->isMAI(*UserMI) && RewriteSet.contains(UserMI))
-        continue;
-
-      // For any user of the result of the MFMA which is not an MFMA, we
-      // insert a copy. For a given register, we will only insert one copy
-      // per user block.
-      CopyForUse[UserMI->getParent()].insert(RUOp->getReg());
-
-      if (TII->isMAI(*UserMI))
-        continue;
-
-      SmallVector<SlotIndex, 8> DstUsesReachingDefs;
-      findReachingDefs(*RUOp, DAG.LIS, DstUsesReachingDefs);
-
-      for (SlotIndex RDIndex : DstUsesReachingDefs) {
-        MachineInstr *RD = DAG.LIS->getInstructionFromIndex(RDIndex);
-        if (TII->isMAI(*RD))
-          continue;
-
-        // For any definition of the user of the MFMA which is not an MFMA,
-        // we insert a copy. We do this to transform all the reaching defs
-        // of this use to AGPR. By doing this, we can insert a copy from
-        // AGPR to VGPR at the user rather than after the MFMA.
-        CopyForDef.insert(RD);
-      }
-    }
+    // Case 2: one copy per (user block, register).  Case 3: one copy per
+    // non-MAI reaching def of the dst uses.
+    for (MachineOperand *RUOp : Plan.DstUsesNeedingCopy)
+      CopyForUse[RUOp->getParent()->getParent()].insert(RUOp->getReg());
+    for (MachineInstr *RD : Plan.DstUseDefsNeedingCopy)
+      CopyForDef.insert(RD);
 
     // Do the rewrite to allow for updated RP calculation.
     const TargetRegisterClass *VDefRC = DAG.MRI.getRegClass(Dst.getReg());
@@ -2991,8 +3014,9 @@ bool RewriteMFMAFormStage::rewrite(
   DenseMap<unsigned, DenseMap<Register, SmallPtrSet<MachineOperand *, 8>>>
       ReachingUseTracker;
 
-  // Collect the candidate group; its members share AGPR-form operands
-  // post-rewrite, so reaching defs feeding any member need no bridge copy.
+  // Collect the candidate group (post-exclusion); its members share AGPR-form
+  // operands post-rewrite, so reaching defs feeding any member need no bridge
+  // copy.
   SmallSetVector<MachineInstr *, 16> RewriteCandsSet;
   DenseSet<Register> RewriteSrc2Regs;
   for (auto &[MI, OriginalOpcode] : RewriteCands) {
@@ -3008,6 +3032,10 @@ bool RewriteMFMAFormStage::rewrite(
       continue;
     MI->setDesc(TII->get(ReplacementOp));
 
+    bool Src2NeedsVGPR = Src2NeedsVGPRCache.lookup(MI);
+    MFMACopyPlan Plan =
+        analyzeCopyPoints(MI, RewriteCandsSet, RewriteSrc2Regs, Src2NeedsVGPR);
+
     // Case 1: insert copies for the reaching defs of the Src2Reg.
     MachineOperand *Src2 = TII->getNamedOperand(*MI, AMDGPU::OpName::src2);
     if (Src2->isReg()) {
@@ -3016,22 +3044,8 @@ bool RewriteMFMAFormStage::rewrite(
         return false;
 
       Register MappedReg = Src2->getReg();
-      SmallVector<SlotIndex, 8> Src2ReachingDefs;
-      findReachingDefs(*Src2, DAG.LIS, Src2ReachingDefs);
-      SmallSetVector<MachineInstr *, 8> Src2DefsReplace;
-
-      // If src2 has a use that must remain VGPR, it cannot be reclassified to
-      // AGPR.
-      bool Src2NeedsVGPR = Src2NeedsVGPRCache.lookup(MI);
-
-      for (SlotIndex RDIndex : Src2ReachingDefs) {
-        MachineInstr *RD = DAG.LIS->getInstructionFromIndex(RDIndex);
-        if (!Src2NeedsVGPR &&
-            isReachingDefAGPRForm(RD, RewriteCandsSet, RewriteSrc2Regs, *TII))
-          continue;
-
-        Src2DefsReplace.insert(RD);
-      }
+      const SmallSetVector<MachineInstr *, 8> &Src2DefsReplace =
+          Plan.Src2DefsNeedingCopy;
 
       if (!Src2DefsReplace.empty()) {
         auto RI = RedefMap.find(Src2Reg);
@@ -3088,41 +3102,10 @@ bool RewriteMFMAFormStage::rewrite(
       return false;
 
     Register MappedReg = DstReg;
-    SmallVector<MachineOperand *, 8> DstReachingUses;
-
-    SmallVector<MachineOperand *, 8> DstReachingUseCopies;
-    SmallVector<MachineInstr *, 8> DstUseDefsReplace;
-
-    findReachingUses(MI, DAG.LIS, DstReachingUses);
-
-    for (MachineOperand *RUOp : DstReachingUses) {
-      MachineInstr *UserMI = RUOp->getParent();
-      // Group members read the AGPR result directly.
-      if (TII->isMAI(*UserMI) && RewriteCandsSet.contains(UserMI))
-        continue;
-
-      // If there is a non mai reaching use, then we need a copy.
-      if (find(DstReachingUseCopies, RUOp) == DstReachingUseCopies.end())
-        DstReachingUseCopies.push_back(RUOp);
-
-      // Non-rewritten MAI: its defs aren't being reclassified.
-      if (TII->isMAI(*UserMI))
-        continue;
-
-      SmallVector<SlotIndex, 8> DstUsesReachingDefs;
-      findReachingDefs(*RUOp, DAG.LIS, DstUsesReachingDefs);
-
-      for (SlotIndex RDIndex : DstUsesReachingDefs) {
-        MachineInstr *RD = DAG.LIS->getInstructionFromIndex(RDIndex);
-        if (TII->isMAI(*RD))
-          continue;
-
-        // If there is a non mai reaching def of this reaching use, then we will
-        // need a copy.
-        if (find(DstUseDefsReplace, RD) == DstUseDefsReplace.end())
-          DstUseDefsReplace.push_back(RD);
-      }
-    }
+    const SmallSetVector<MachineOperand *, 8> &DstReachingUseCopies =
+        Plan.DstUsesNeedingCopy;
+    const SmallSetVector<MachineInstr *, 8> &DstUseDefsReplace =
+        Plan.DstUseDefsNeedingCopy;
 
     if (!DstUseDefsReplace.empty()) {
       auto RI = RedefMap.find(DstReg);
