@@ -106,6 +106,15 @@ template <typename Ty> Intrinsic::ID getIntrinsicID(const Ty *R) {
   return Intrinsic::not_intrinsic;
 }
 
+/// Get the instruction opcode data embedded in recipe underlying \p V.
+unsigned getOpcode(const VPValue *V);
+
+/// Get the instruction opcode or intrinsic ID data embedded in recipe
+/// underlying \p V. Returns an optional pair, where the first element indicates
+/// whether it is an intrinsic ID.
+std::optional<std::pair<bool, unsigned>>
+getOpcodeOrIntrinsicID(const VPValue *V);
+
 /// Return a MemoryLocation for \p R with noalias metadata populated from
 /// \p R, if the recipe is supported and std::nullopt otherwise. The pointer of
 /// the location is conservatively set to nullptr.
