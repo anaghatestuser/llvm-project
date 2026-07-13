@@ -232,8 +232,8 @@ void FactsGenerator::VisitCXXConstructExpr(const CXXConstructExpr *CCE) {
       return;
     }
   }
-  handleFunctionCall(CCE, CCE->getConstructor(),
-                     {CCE->getArgs(), CCE->getNumArgs()},
+  LifetimeSafetyCallInfo CallInfo = getLifetimeSafetyCallInfo(CCE);
+  handleFunctionCall(CCE, CallInfo.FD, CallInfo.Args,
                      /*IsGslConstruction=*/false);
 }
 
@@ -256,19 +256,15 @@ void FactsGenerator::VisitCXXMemberCallExpr(const CXXMemberCallExpr *MCE) {
       isa_and_present<CXXConversionDecl>(MCE->getCalleeDecl()) &&
       isGslOwnerType(MCE->getImplicitObjectArgument()->getType())) {
     // The argument is the implicit object itself.
-    handleFunctionCall(MCE, MCE->getMethodDecl(),
-                       {MCE->getImplicitObjectArgument()},
+    LifetimeSafetyCallInfo CallInfo = getLifetimeSafetyCallInfo(MCE);
+    handleFunctionCall(MCE, CallInfo.FD, CallInfo.Args,
                        /*IsGslConstruction=*/true);
     return;
   }
-  if (const CXXMethodDecl *Method = MCE->getMethodDecl()) {
-    // Construct the argument list, with the implicit 'this' object as the
-    // first argument.
-    llvm::SmallVector<const Expr *, 4> Args;
-    Args.push_back(MCE->getImplicitObjectArgument());
-    Args.append(MCE->getArgs(), MCE->getArgs() + MCE->getNumArgs());
-
-    handleFunctionCall(MCE, Method, Args, /*IsGslConstruction=*/false);
+  if (MCE->getMethodDecl()) {
+    LifetimeSafetyCallInfo CallInfo = getLifetimeSafetyCallInfo(MCE);
+    handleFunctionCall(MCE, CallInfo.FD, CallInfo.Args,
+                       /*IsGslConstruction=*/false);
   }
 }
 
@@ -289,8 +285,8 @@ void FactsGenerator::VisitMemberExpr(const MemberExpr *ME) {
 }
 
 void FactsGenerator::VisitCallExpr(const CallExpr *CE) {
-  handleFunctionCall(CE, CE->getDirectCallee(),
-                     {CE->getArgs(), CE->getNumArgs()});
+  LifetimeSafetyCallInfo CallInfo = getLifetimeSafetyCallInfo(CE);
+  handleFunctionCall(CE, CallInfo.FD, CallInfo.Args);
 }
 
 void FactsGenerator::VisitCXXNullPtrLiteralExpr(
@@ -637,12 +633,8 @@ void FactsGenerator::VisitCXXOperatorCallExpr(const CXXOperatorCallExpr *OCE) {
     }
   }
 
-  ArrayRef<const Expr *> Args(OCE->getArgs(), OCE->getNumArgs());
-  // For `static operator()`, the first argument is the object argument,
-  // remove it from the argument list to avoid off-by-one errors.
-  if (OCE->getOperator() == OO_Call && OCE->getDirectCallee()->isStatic())
-    Args = Args.slice(1);
-  handleFunctionCall(OCE, OCE->getDirectCallee(), Args);
+  LifetimeSafetyCallInfo CallInfo = getLifetimeSafetyCallInfo(OCE);
+  handleFunctionCall(OCE, CallInfo.FD, CallInfo.Args);
 }
 
 void FactsGenerator::VisitCXXFunctionalCastExpr(
@@ -898,8 +890,8 @@ void FactsGenerator::handleGSLPointerConstruction(const CXXConstructExpr *CCE) {
   } else {
     // This could be a new borrow.
     // TODO: Add code example here.
-    handleFunctionCall(CCE, CCE->getConstructor(),
-                       {CCE->getArgs(), CCE->getNumArgs()},
+    LifetimeSafetyCallInfo CallInfo = getLifetimeSafetyCallInfo(CCE);
+    handleFunctionCall(CCE, CallInfo.FD, CallInfo.Args,
                        /*IsGslConstruction=*/true);
   }
 }
@@ -1096,28 +1088,19 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
     flow(CallList, getOriginsList(*Args[0]), /*Kill=*/true);
     return;
   }
-  auto IsArgLifetimeBound = [FD, &Args](unsigned I) -> bool {
-    const ParmVarDecl *PVD = nullptr;
+  auto ShouldTrackArg = [FD, &Args](unsigned I) -> bool {
+    if (getLifetimeBoundParamInfo(FD, I))
+      return true;
     if (const auto *Method = dyn_cast<CXXMethodDecl>(FD);
-        Method && Method->isInstance() && !isa<CXXConstructorDecl>(FD)) {
+        Method && Method->isInstance() && !isa<CXXConstructorDecl>(FD))
       if (I == 0)
-        // For the 'this' argument, the attribute is on the method itself.
-        return implicitObjectParamIsLifetimeBound(Method) ||
-               shouldTrackImplicitObjectArg(
-                   *Args[0], Method, /*RunningUnderLifetimeSafety=*/true);
-      if ((I - 1) < Method->getNumParams())
-        // For explicit arguments, find the corresponding parameter
-        // declaration.
-        PVD = Method->getParamDecl(I - 1);
-    } else if (I == 0 && shouldTrackFirstArgument(FD)) {
+        return shouldTrackImplicitObjectArg(
+            *Args[0], Method, /*RunningUnderLifetimeSafety=*/true);
+    if (I == 0 && shouldTrackFirstArgument(FD))
       return true;
-    } else if (I == 1 && shouldTrackSecondArgument(FD)) {
+    if (I == 1 && shouldTrackSecondArgument(FD))
       return true;
-    } else if (I < FD->getNumParams()) {
-      // For free functions or static methods.
-      PVD = FD->getParamDecl(I);
-    }
-    return PVD ? PVD->hasAttr<clang::LifetimeBoundAttr>() : false;
+    return false;
   };
   auto shouldTrackPointerImplicitObjectArg = [FD, &Args](unsigned I) -> bool {
     const auto *Method = dyn_cast<CXXMethodDecl>(FD);
@@ -1135,6 +1118,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
     OriginList *ArgList = getOriginsList(*Args[I]);
     if (!ArgList)
       continue;
+    bool TrackArg = ShouldTrackArg(I);
     if (IsGslConstruction) {
       // TODO: document with code example.
       // std::string_view(const std::string_view& from)
@@ -1150,7 +1134,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
             CallList->getOuterOriginID(), ArgList->getOuterOriginID(),
             KillSrc));
         KillSrc = false;
-      } else if (IsArgLifetimeBound(I)) {
+      } else if (TrackArg) {
         // Only flow the outer origin here. For lifetimebound args in
         // gsl::Pointer construction, we do not have enough information to
         // safely match inner origins, so the source and
@@ -1170,7 +1154,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
           CallList->getOuterOriginID(),
           ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc));
       KillSrc = false;
-    } else if (IsArgLifetimeBound(I)) {
+    } else if (TrackArg) {
       // Lifetimebound on a non-GSL-ctor function means the returned
       // pointer/reference itself must not outlive the arguments. This
       // only constrains the top-level origin.

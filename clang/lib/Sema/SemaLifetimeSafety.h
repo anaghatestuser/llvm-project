@@ -664,20 +664,66 @@ private:
     return CurrExpr->getSourceRange() != LastExpr->getSourceRange();
   }
 
+  bool shouldCarryHiddenLifetimeBound(const Expr *HiddenExpr,
+                                      const Expr *LastExpr) {
+    HiddenExpr = HiddenExpr->IgnoreImpCasts();
+    LastExpr = LastExpr->IgnoreImpCasts();
+
+    SourceRange HiddenRange = HiddenExpr->getSourceRange();
+    SourceRange LastRange = LastExpr->getSourceRange();
+    if (HiddenRange == LastRange)
+      return true;
+    if (HiddenRange.isInvalid() || LastRange.isInvalid())
+      return false;
+
+    const SourceManager &SM = S.getSourceManager();
+    auto IsBeforeOrEqual = [&SM](SourceLocation LHS, SourceLocation RHS) {
+      return LHS == RHS || SM.isBeforeInTranslationUnit(LHS, RHS);
+    };
+    return IsBeforeOrEqual(HiddenRange.getBegin(), LastRange.getBegin()) &&
+           IsBeforeOrEqual(LastRange.getEnd(), HiddenRange.getEnd());
+  }
+
   void reportAliasingChain(llvm::ArrayRef<const Expr *> OriginExprChain) {
     if (OriginExprChain.empty())
       return;
 
     const Expr *LastExpr = OriginExprChain.back();
     std::string IssueStr = getDiagSubjectDescription(LastExpr);
+    std::optional<LifetimeBoundParamInfo> HiddenLifetimeBound;
 
     for (const Expr *CurrExpr : reverse(OriginExprChain.drop_back())) {
-      if (!shouldShowInAliasChain(CurrExpr, LastExpr))
+      std::optional<LifetimeBoundParamInfo> LifetimeBound =
+          getLifetimeBoundParamInfoForCallArg(CurrExpr, LastExpr);
+      if (!shouldShowInAliasChain(CurrExpr, LastExpr)) {
+        if (!HiddenLifetimeBound && LifetimeBound &&
+            shouldCarryHiddenLifetimeBound(CurrExpr, LastExpr))
+          HiddenLifetimeBound = LifetimeBound;
         continue;
-      S.Diag(CurrExpr->getBeginLoc(),
-             diag::note_lifetime_safety_aliases_storage)
-          << CurrExpr->getSourceRange() << getDiagSubjectDescription(CurrExpr)
-          << IssueStr;
+      }
+
+      if (!LifetimeBound)
+        LifetimeBound = HiddenLifetimeBound;
+
+      if (LifetimeBound) {
+        bool IsImplicitObject = isa<const CXXMethodDecl *>(*LifetimeBound);
+        std::string ParamName;
+        if (!IsImplicitObject) {
+          const auto *Param = cast<const ParmVarDecl *>(*LifetimeBound);
+          ParamName = Param->getIdentifier()
+                          ? "'" + Param->getNameAsString() + "'"
+                          : "'<unnamed>'";
+        }
+        S.Diag(CurrExpr->getBeginLoc(),
+               diag::note_lifetime_safety_aliases_storage_lifetimebound)
+            << CurrExpr->getSourceRange() << getDiagSubjectDescription(CurrExpr)
+            << IssueStr << IsImplicitObject << ParamName;
+      } else
+        S.Diag(CurrExpr->getBeginLoc(),
+               diag::note_lifetime_safety_aliases_storage)
+            << CurrExpr->getSourceRange() << getDiagSubjectDescription(CurrExpr)
+            << IssueStr;
+      HiddenLifetimeBound.reset();
       LastExpr = CurrExpr;
     }
   }
