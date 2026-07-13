@@ -462,9 +462,7 @@ latest release, please see the [Clang Web Site](https://clang.llvm.org) or the
 - The `-mno-outline` and `-moutline` compiler flags are now allowed on RISC-V and X86, which both support the machine outliner.
 - The `-mno-outline` flag will now add the `nooutline` IR attribute, so that
   `-mno-outline` and `-moutline` objects can be mixed correctly during LTO.
-- The `-fzero-call-used-regs` compiler flag is now allowed on RISC-V, only the
-  "skip", "used-gpr", "used-gpr-arg", "all-gpr" and "all-gpr-arg" options are
-  supported for the moment.
+- The `-fzero-call-used-regs` compiler flag is now allowed on RISC-V.
 - Slightly changed hash id generation to get the unique linkage symbols names
   by `-unique-internal-linkage-names` option. Now it uses a path that
   normalized in favor of the target system (same as the preprocessor does
