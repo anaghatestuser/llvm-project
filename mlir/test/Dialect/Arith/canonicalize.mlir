@@ -3005,6 +3005,80 @@ func.func @test_addf_rounding_mode(%arg0 : f32) -> (f32, f32, f32) {
 
 // -----
 
+// CHECK-LABEL: @test_addf_negf(
+//  CHECK-SAME: %[[ARG0:.+]]: f32, %[[ARG1:.+]]: f32
+func.func @test_addf_negf(%arg0 : f32, %arg1 : f32) -> (f32, f32) {
+  // CHECK-DAG:  %[[X:.+]] = arith.subf %[[ARG1]], %[[ARG0]] : f32
+  // CHECK-DAG:  %[[Y:.+]] = arith.subf %[[ARG0]], %[[ARG1]] : f32
+  // CHECK:      return %[[X]], %[[Y]]
+  %0 = arith.negf %arg0 : f32
+  %1 = arith.addf %0, %arg1 : f32
+  %2 = arith.negf %arg1 : f32
+  %3 = arith.addf %arg0, %2 : f32
+  return %1, %3 : f32, f32
+}
+
+// -----
+
+// CHECK-LABEL: @test_addf_negf_types
+//  CHECK-SAME: %[[F16:.+]]: f16, %[[G16:.+]]: f16, %[[F64:.+]]: f64, %[[G64:.+]]: f64, %[[BF:.+]]: bf16, %[[GBF:.+]]: bf16,
+//  CHECK-SAME: %[[VEC:.+]]: vector<4xf32>, %[[GVEC:.+]]: vector<4xf32>,
+//  CHECK-SAME: %[[TEN:.+]]: tensor<2x3xf32>, %[[GTEN:.+]]: tensor<2x3xf32>
+func.func @test_addf_negf_types(
+    %f16 : f16, %g16 : f16, %f64 : f64, %g64 : f64, %bf : bf16, %gbf : bf16,
+    %vec : vector<4xf32>, %gvec : vector<4xf32>,
+    %ten : tensor<2x3xf32>, %gten : tensor<2x3xf32>)
+    -> (f16, f64, bf16, vector<4xf32>, tensor<2x3xf32>) {
+  // CHECK-DAG:  arith.subf %[[G16]], %[[F16]] : f16
+  // CHECK-DAG:  arith.subf %[[G64]], %[[F64]] : f64
+  // CHECK-DAG:  arith.subf %[[GBF]], %[[BF]] : bf16
+  // CHECK-DAG:  arith.subf %[[GVEC]], %[[VEC]] : vector<4xf32>
+  // CHECK-DAG:  arith.subf %[[GTEN]], %[[TEN]] : tensor<2x3xf32>
+  // CHECK-NOT:  arith.negf
+  // CHECK-NOT:  arith.addf
+  %n16 = arith.negf %f16 : f16
+  %0 = arith.addf %n16, %g16 : f16
+  %n64 = arith.negf %f64 : f64
+  %1 = arith.addf %g64, %n64 : f64
+  %nbf = arith.negf %bf : bf16
+  %2 = arith.addf %nbf, %gbf : bf16
+  %nvec = arith.negf %vec : vector<4xf32>
+  %3 = arith.addf %gvec, %nvec : vector<4xf32>
+  %nten = arith.negf %ten : tensor<2x3xf32>
+  %4 = arith.addf %nten, %gten : tensor<2x3xf32>
+  return %0, %1, %2, %3, %4 : f16, f64, bf16, vector<4xf32>, tensor<2x3xf32>
+}
+
+// -----
+
+// CHECK-LABEL: @test_addf_negf_fastmath(
+//  CHECK-SAME: %[[X:.+]]: f32, %[[Y:.+]]: f32
+func.func @test_addf_negf_fastmath(%x : f32, %y : f32) -> (f32, f32) {
+  // CHECK-DAG:  %[[A:.+]] = arith.subf %[[Y]], %[[X]] fastmath<nnan,nsz> : f32
+  // CHECK-DAG:  %[[B:.+]] = arith.subf %[[Y]], %[[X]] fastmath<reassoc> : f32
+  // CHECK:      return %[[A]], %[[B]]
+  %n = arith.negf %x : f32
+  %0 = arith.addf %n, %y fastmath<nnan,nsz> : f32
+  %1 = arith.addf %y, %n fastmath<reassoc> : f32
+  return %0, %1 : f32, f32
+}
+
+// -----
+
+// CHECK-LABEL: @test_addf_negf_rounding_mode(
+//  CHECK-SAME: %[[X:.+]]: f32, %[[Y:.+]]: f32
+func.func @test_addf_negf_rounding_mode(%x : f32, %y : f32) -> (f32, f32) {
+  // CHECK-DAG:  %[[A:.+]] = arith.subf %[[Y]], %[[X]] downward : f32
+  // CHECK-DAG:  %[[B:.+]] = arith.subf %[[Y]], %[[X]] upward : f32
+  // CHECK:      return %[[A]], %[[B]]
+  %n = arith.negf %x : f32
+  %0 = arith.addf %n, %y downward : f32
+  %1 = arith.addf %y, %n upward : f32
+  return %0, %1 : f32, f32
+}
+
+// -----
+
 // CHECK-LABEL: @test_subf_rounding_mode(
 // CHECK-SAME: %[[ARG0:.+]]: f32
 func.func @test_subf_rounding_mode(%arg0 : f32) -> (f32, f32, f32, f32) {
