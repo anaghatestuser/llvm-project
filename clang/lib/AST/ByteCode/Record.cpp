@@ -49,9 +49,17 @@ bool Record::hasTrivialDtor() const {
   return !Dtor || Dtor->isTrivial();
 }
 
-const Record::Base *Record::getBase(const RecordDecl *FD) const {
-  auto It = BaseMap.find(FD);
+const Record::Base *Record::getBase(const RecordDecl *RD) const {
+  auto It = BaseMap.find(RD);
   assert(It != BaseMap.end() && "Missing base");
+  return It->second;
+}
+
+const Record::Base *Record::getBaseOrNull(const RecordDecl *RD) const {
+  return BaseMap.lookup(RD);
+  auto It = BaseMap.find(RD);
+  if (It == BaseMap.end())
+    return nullptr;
   return It->second;
 }
 
