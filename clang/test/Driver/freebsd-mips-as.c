@@ -1,3 +1,5 @@
+// REQUIRES: !default-pie-on-freebsd
+
 // Check passing options to the assembler for MIPS targets.
 //
 // RUN: %clang --target=mips-unknown-freebsd -### \

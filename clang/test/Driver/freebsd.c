@@ -1,3 +1,5 @@
+// REQUIRES:  !default-pie-on-freebsd
+
 // RUN: %clang \
 // RUN:   --target=aarch64-pc-freebsd11 %s                              \
 // RUN:   --sysroot=%S/Inputs/basic_freebsd64_tree -### 2>&1 \
