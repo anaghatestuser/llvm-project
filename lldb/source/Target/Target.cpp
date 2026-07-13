@@ -5992,12 +5992,24 @@ Target::TargetEventData::GetModuleListFromEvent(const Event *event_ptr) {
   return module_list;
 }
 
-std::recursive_mutex &Target::GetAPIMutex() {
-  Policy policy = PolicyStack::Get().Current();
-  if (policy.view == Policy::View::Private)
+std::recursive_mutex &Target::GetRealAPIMutex() {
+  if (PolicyStack::Get().Current().view == Policy::View::Private)
     return m_private_mutex;
 
   return m_mutex;
+}
+
+std::recursive_mutex &Target::GetAPIMutex() {
+  // A thread whose policy says it can bypass the API mutex gets a mutex of
+  // its own instead of a no-op: every caller still locks *something*, but
+  // since it's thread-local, that lock never contends with whatever other
+  // thread holds the real mutex.
+  if (PolicyStack::Get().Current().capabilities.can_bypass_target_api_mutex) {
+    static thread_local std::recursive_mutex s_bypass_mutex;
+    return s_bypass_mutex;
+  }
+
+  return GetRealAPIMutex();
 }
 
 /// Get metrics associated with this target in JSON format.

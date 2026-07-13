@@ -33,7 +33,7 @@ const SBMutex &SBMutex::operator=(const SBMutex &rhs) {
 
 SBMutex::SBMutex(lldb::TargetSP target_sp)
     : m_opaque_sp(std::shared_ptr<std::recursive_mutex>(
-          target_sp, &target_sp->GetAPIMutex())) {
+          target_sp, &target_sp->GetRealAPIMutex())) {
   LLDB_INSTRUMENT_VA(this, target_sp);
 }
 
