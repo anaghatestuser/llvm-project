@@ -299,16 +299,92 @@ entry:
   ret double %r
 }
 
-; FIXME: Why is this not expanded?
-
 ; Test when the vector size is not power of two.
 define i8 @test_v3i8(<3 x i8> %a) nounwind {
 ; CHECK-LABEL: @test_v3i8(
 ; CHECK-NEXT:  entry:
-; CHECK-NEXT:    [[B:%.*]] = call i8 @llvm.vector.reduce.and.v3i8(<3 x i8> [[A:%.*]])
-; CHECK-NEXT:    ret i8 [[B]]
+; CHECK-NEXT:    [[TMP0:%.*]] = extractelement <3 x i8> [[A:%.*]], i64 0
+; CHECK-NEXT:    [[TMP1:%.*]] = extractelement <3 x i8> [[A]], i64 1
+; CHECK-NEXT:    [[BIN_RDX:%.*]] = and i8 [[TMP0]], [[TMP1]]
+; CHECK-NEXT:    [[TMP2:%.*]] = extractelement <3 x i8> [[A]], i64 2
+; CHECK-NEXT:    [[BIN_RDX1:%.*]] = and i8 [[BIN_RDX]], [[TMP2]]
+; CHECK-NEXT:    ret i8 [[BIN_RDX1]]
 ;
 entry:
   %b = call i8 @llvm.vector.reduce.and.i8.v3i8(<3 x i8> %a)
   ret i8 %b
+}
+
+define i32 @smax_v3i32(<3 x i32> %vec) {
+; CHECK-LABEL: @smax_v3i32(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    [[TMP0:%.*]] = extractelement <3 x i32> [[VEC:%.*]], i64 0
+; CHECK-NEXT:    [[TMP1:%.*]] = extractelement <3 x i32> [[VEC]], i64 1
+; CHECK-NEXT:    [[RDX_MINMAX:%.*]] = call i32 @llvm.smax.i32(i32 [[TMP0]], i32 [[TMP1]])
+; CHECK-NEXT:    [[TMP2:%.*]] = extractelement <3 x i32> [[VEC]], i64 2
+; CHECK-NEXT:    [[RDX_MINMAX1:%.*]] = call i32 @llvm.smax.i32(i32 [[RDX_MINMAX]], i32 [[TMP2]])
+; CHECK-NEXT:    ret i32 [[RDX_MINMAX1]]
+;
+entry:
+  %r = call i32 @llvm.vector.reduce.smax.v3i32(<3 x i32> %vec)
+  ret i32 %r
+}
+
+define i1 @or_v3i1(<3 x i1> %vec) {
+; CHECK-LABEL: @or_v3i1(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    [[TMP0:%.*]] = extractelement <3 x i1> [[VEC:%.*]], i64 0
+; CHECK-NEXT:    [[TMP1:%.*]] = extractelement <3 x i1> [[VEC]], i64 1
+; CHECK-NEXT:    [[BIN_RDX:%.*]] = or i1 [[TMP0]], [[TMP1]]
+; CHECK-NEXT:    [[TMP2:%.*]] = extractelement <3 x i1> [[VEC]], i64 2
+; CHECK-NEXT:    [[BIN_RDX1:%.*]] = or i1 [[BIN_RDX]], [[TMP2]]
+; CHECK-NEXT:    ret i1 [[BIN_RDX1]]
+;
+entry:
+  %r = call i1 @llvm.vector.reduce.or.v3i1(<3 x i1> %vec)
+  ret i1 %r
+}
+
+define float @fadd_v3f32(float %accum, <3 x float> %vec) {
+; CHECK-LABEL: @fadd_v3f32(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    [[TMP0:%.*]] = extractelement <3 x float> [[VEC:%.*]], i32 0
+; CHECK-NEXT:    [[BIN_RDX:%.*]] = fadd reassoc float [[ACCUM:%.*]], [[TMP0]]
+; CHECK-NEXT:    [[TMP1:%.*]] = extractelement <3 x float> [[VEC]], i32 1
+; CHECK-NEXT:    [[BIN_RDX1:%.*]] = fadd reassoc float [[BIN_RDX]], [[TMP1]]
+; CHECK-NEXT:    [[TMP2:%.*]] = extractelement <3 x float> [[VEC]], i32 2
+; CHECK-NEXT:    [[BIN_RDX2:%.*]] = fadd reassoc float [[BIN_RDX1]], [[TMP2]]
+; CHECK-NEXT:    ret float [[BIN_RDX2]]
+;
+entry:
+  %r = call reassoc float @llvm.vector.reduce.fadd.f32.v3f32(float %accum, <3 x float> %vec)
+  ret float %r
+}
+
+define float @fmax_v3f32(<3 x float> %vec) {
+; CHECK-LABEL: @fmax_v3f32(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    [[TMP0:%.*]] = extractelement <3 x float> [[VEC:%.*]], i64 0
+; CHECK-NEXT:    [[TMP1:%.*]] = extractelement <3 x float> [[VEC]], i64 1
+; CHECK-NEXT:    [[RDX_MINMAX_CMP:%.*]] = fcmp nnan ogt float [[TMP0]], [[TMP1]]
+; CHECK-NEXT:    [[RDX_MINMAX_SELECT:%.*]] = select nnan i1 [[RDX_MINMAX_CMP]], float [[TMP0]], float [[TMP1]]
+; CHECK-NEXT:    [[TMP2:%.*]] = extractelement <3 x float> [[VEC]], i64 2
+; CHECK-NEXT:    [[RDX_MINMAX_CMP1:%.*]] = fcmp nnan ogt float [[RDX_MINMAX_SELECT]], [[TMP2]]
+; CHECK-NEXT:    [[RDX_MINMAX_SELECT2:%.*]] = select nnan i1 [[RDX_MINMAX_CMP1]], float [[RDX_MINMAX_SELECT]], float [[TMP2]]
+; CHECK-NEXT:    ret float [[RDX_MINMAX_SELECT2]]
+;
+entry:
+  %r = call nnan float @llvm.vector.reduce.fmax.v3f32(<3 x float> %vec)
+  ret float %r
+}
+
+define float @fmax_v3f32_maynan(<3 x float> %vec) {
+; CHECK-LABEL: @fmax_v3f32_maynan(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    [[R:%.*]] = call float @llvm.vector.reduce.fmax.v3f32(<3 x float> [[VEC:%.*]])
+; CHECK-NEXT:    ret float [[R]]
+;
+entry:
+  %r = call float @llvm.vector.reduce.fmax.v3f32(<3 x float> %vec)
+  ret float %r
 }
