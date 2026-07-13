@@ -4945,6 +4945,37 @@ LegalizerHelper::lower(MachineInstr &MI, unsigned TypeIdx, LLT LowerHintTy) {
       return Legalized;
     }
   }
+  case G_EXTRACT_SUBVECTOR: {
+    Register Subvector = MI.getOperand(0).getReg();
+    Register Vector = MI.getOperand(1).getReg();
+    uint64_t ExtractionPointImm = MI.getOperand(2).getImm();
+
+    LLT VectorTy = MRI.getType(Vector);
+    LLT SubvectorTy = MRI.getType(Subvector);
+
+    if (VectorTy.isScalable() || SubvectorTy.isScalable())
+      return UnableToLegalize;
+
+    if (VectorTy.getScalarType() != SubvectorTy.getScalarType())
+      return UnableToLegalize;
+
+    if (VectorTy.getNumElements() <= SubvectorTy.getNumElements())
+      return UnableToLegalize;
+
+    // extract_subvector = build_vector(extract_element, extract_element, ...)
+    SmallVector<Register> ExtractedElements;
+    for (uint64_t i = 0; i < SubvectorTy.getNumElements(); i++) {
+      ExtractedElements.push_back(
+          MIRBuilder
+              .buildExtractVectorElementConstant(VectorTy.getScalarType(),
+                                                 Vector, ExtractionPointImm + i)
+              .getReg(0));
+    }
+
+    MIRBuilder.buildBuildVector(Subvector, ExtractedElements);
+    MI.eraseFromParent();
+    return Legalized;
+  }
   case G_STACKSAVE:
     return lowerStackSave(MI);
   case G_STACKRESTORE:
