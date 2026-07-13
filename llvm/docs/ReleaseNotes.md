@@ -185,6 +185,10 @@ Makes programs 10x faster by doing Special New Thing.
 * Outer let statements use ``ID{n-m}`` instead of ``ID<n-m>`` to be consistent
   with inner let statements.
 
+* `!cond` operator short-circuits at the first `true` condition.  Subsequent
+  `condition : value` pairs, along with their corresponding side effects,
+  are left unresolved.
+
 ### Changes to Interprocedural Optimizations
 
 ### Changes to Vectorizers
