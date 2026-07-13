@@ -162,8 +162,8 @@ public:
     DS_GLOBAL = 1 << 0,
     ADDR_SPACE_CAST_PRIVATE_TO_FLAT = 1 << 1,
     ADDR_SPACE_CAST_LOCAL_TO_FLAT = 1 << 2,
-    ADDR_SPACE_CAST_BOTH_TO_FLAT =
-        ADDR_SPACE_CAST_PRIVATE_TO_FLAT | ADDR_SPACE_CAST_LOCAL_TO_FLAT,
+    ADDR_SPACE_CAST_BOTH_TO_FLAT = ADDR_SPACE_CAST_PRIVATE_TO_FLAT |
+        ADDR_SPACE_CAST_LOCAL_TO_FLAT,
     CS_WORST = DS_GLOBAL | ADDR_SPACE_CAST_BOTH_TO_FLAT,
   };
 
@@ -1305,14 +1305,6 @@ struct AAAMDGPUMinAGPRAlloc
 
   void initialize(Attributor &A) override {
     Function *F = getAssociatedFunction();
-    auto [MinNumAGPR, MaxNumAGPR] =
-        AMDGPU::getIntegerPairAttribute(*F, "amdgpu-agpr-alloc", {~0u, ~0u},
-                                        /*OnlyFirstRequired=*/true);
-    if (MinNumAGPR == 0) {
-      indicateOptimisticFixpoint();
-      return;
-    }
-
     if (hasSanitizerAttributes(*F))
       indicatePessimisticFixpoint();
   }
@@ -1401,11 +1393,31 @@ struct AAAMDGPUMinAGPRAlloc
 
       return true;
     };
+    auto CheckCallSite = [&](AbstractCallSite CS) {
+      Function *Caller = CS.getInstruction()->getFunction();
+      LLVM_DEBUG(dbgs() << "[AAAMDGPUMinAGPRAlloc] " << '[' << getName()
+                        << "] Call " << Caller->getName() << "->"
+                        << getAssociatedFunction()->getName() << '\n');
+      const auto *CallerInfo = A.getAAFor<AAAMDGPUMinAGPRAlloc>(
+          *this, IRPosition::function(*Caller), DepClassTy::REQUIRED);
+      if (!CallerInfo || !CallerInfo->isValidState())
+        return false;
 
+      Maximum.takeAssumedMaximum(CallerInfo->getAssumed());
+      return true;
+    };
     bool UsedAssumedInformation = false;
     if (!A.checkForAllCallLikeInstructions(CheckForMinAGPRAllocs, *this,
                                            UsedAssumedInformation))
       return indicatePessimisticFixpoint();
+
+    if (!AMDGPU::isEntryFunctionCC(getAssociatedFunction()->getCallingConv())) {
+      bool AllCallSitesKnown = true;
+      if (!A.checkForAllCallSites(CheckCallSite, *this,
+                                  /*RequireAllCallSites=*/true,
+                                  AllCallSitesKnown))
+        return indicatePessimisticFixpoint();
+    }
 
     return clampStateAndIndicateChange(getState(), Maximum);
   }
