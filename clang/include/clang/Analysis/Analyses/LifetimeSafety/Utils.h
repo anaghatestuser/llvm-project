@@ -34,15 +34,15 @@ template <typename Tag> struct ID {
   }
 };
 
-/// Computes the union of two ImmutableSets.
-template <typename T>
-llvm::ImmutableSet<T> join(llvm::ImmutableSet<T> A, llvm::ImmutableSet<T> B,
-                           typename llvm::ImmutableSet<T>::Factory &F) {
+/// Computes the union of two ImmutableSets. Templated on the set type so the
+/// element, value-info and canonicalization parameters need not be spelled out.
+template <typename SetT>
+SetT join(SetT A, SetT B, typename SetT::Factory &F) {
   if (A.getRootWithoutRetain() == B.getRootWithoutRetain())
     return A;
   if (A.getHeight() < B.getHeight())
     std::swap(A, B);
-  for (const T &E : B)
+  for (const auto &E : B)
     A = F.add(A, E);
   return A;
 }
@@ -63,15 +63,15 @@ enum class JoinKind {
   Asymmetric,
 };
 
-/// Computes the key-wise union of two ImmutableMaps.
+/// Computes the key-wise union of two ImmutableMaps. Templated on the map type
+/// so the key, value, value-info and canonicalization parameters need not be
+/// spelled out.
 // TODO(opt): This key-wise join is a performance bottleneck. A more
 // efficient merge could be implemented using a Patricia Trie or HAMT
 // instead of the current AVL-tree-based ImmutableMap.
-template <typename K, typename V, typename Joiner>
-llvm::ImmutableMap<K, V> join(const llvm::ImmutableMap<K, V> &A,
-                              const llvm::ImmutableMap<K, V> &B,
-                              typename llvm::ImmutableMap<K, V>::Factory &F,
-                              Joiner JoinValues, JoinKind Kind) {
+template <typename MapT, typename Joiner>
+MapT join(const MapT &A, const MapT &B, typename MapT::Factory &F,
+          Joiner JoinValues, JoinKind Kind) {
   if (A.getRootWithoutRetain() == B.getRootWithoutRetain())
     return A;
   if (A.getHeight() < B.getHeight())
@@ -79,16 +79,16 @@ llvm::ImmutableMap<K, V> join(const llvm::ImmutableMap<K, V> &A,
 
   // For each element in B, join it with the corresponding element in A
   // (or with an empty value if it doesn't exist in A).
-  llvm::ImmutableMap<K, V> Res = A;
+  MapT Res = A;
   for (const auto &Entry : B) {
-    const K &Key = Entry.first;
-    const V &ValB = Entry.second;
+    const auto &Key = Entry.first;
+    const auto &ValB = Entry.second;
     Res = F.add(Res, Key, JoinValues(A.lookup(Key), &ValB));
   }
   if (Kind == JoinKind::Symmetric) {
     for (const auto &Entry : A) {
-      const K &Key = Entry.first;
-      const V &ValA = Entry.second;
+      const auto &Key = Entry.first;
+      const auto &ValA = Entry.second;
       if (!B.contains(Key))
         Res = F.add(Res, Key, JoinValues(&ValA, nullptr));
     }

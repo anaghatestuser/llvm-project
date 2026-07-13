@@ -26,8 +26,11 @@ namespace clang::lifetimes::internal {
 // Using LLVM's immutable collections is efficient for dataflow analysis
 // as it avoids deep copies during state transitions.
 // TODO(opt): Consider using a bitset to represent the set of loans.
-using LoanSet = llvm::ImmutableSet<LoanID>;
-using OriginLoanMap = llvm::ImmutableMap<OriginID, LoanSet>;
+using LoanSet =
+    llvm::ImmutableSet<LoanID, llvm::ImutContainerInfo<LoanID>, false>;
+using OriginLoanMap =
+    llvm::ImmutableMap<OriginID, LoanSet,
+                       llvm::ImutKeyValueInfo<OriginID, LoanSet>, false>;
 
 class LoanPropagationAnalysis {
 public:
