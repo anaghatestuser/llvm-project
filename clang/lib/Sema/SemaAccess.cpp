@@ -19,8 +19,11 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/Basic/Specifiers.h"
 #include "clang/Sema/DelayedDiagnostic.h"
+#include "clang/Sema/EnterExpressionEvaluationContext.h"
 #include "clang/Sema/Initialization.h"
 #include "clang/Sema/Lookup.h"
+#include "clang/Sema/Template.h"
+#include "clang/Sema/TemplateDeduction.h"
 
 using namespace clang;
 using namespace sema;
@@ -271,7 +274,119 @@ private:
   mutable const CXXRecordDecl *InstanceContext;
   const CXXRecordDecl *DeclaringClass;
 };
+} // namespace
 
+static CanQual<FunctionProtoType> GetCanonicalFunctionProto(ASTContext &Context,
+                                                            QualType Ty) {
+  return Context.getCanonicalType(Ty)->getAs<FunctionProtoType>();
+}
+
+static CanQual<FunctionProtoType>
+GetCanonicalFunctionProto(ASTContext &Context, const FunctionDecl *FD) {
+  return GetCanonicalFunctionProto(Context, FD->getType());
+}
+
+static const TemplateSpecializationType *
+GetQualifierClassTemplateSpecializationType(ASTContext &Context,
+                                            NestedNameSpecifier NNS) {
+  if (!NNS || NNS.getKind() != NestedNameSpecifier::Kind::Type)
+    return nullptr;
+
+  QualType Ty(NNS.getAsType(), 0);
+  if (const auto *ICNT = Ty->getAs<InjectedClassNameType>())
+    Ty = ICNT->getDecl()->getCanonicalTemplateSpecializationType(Context);
+
+  const auto *TST = Ty->getAsNonAliasTemplateSpecializationType();
+  if (TST && isa_and_nonnull<ClassTemplateDecl>(
+                 TST->getTemplateName().getAsTemplateDecl()))
+    return TST;
+
+  return nullptr;
+}
+
+static FunctionTemplateDecl *TryGetFunctionTemplateDecl(FunctionDecl *FD) {
+  if (auto *FTD = FD->getPrimaryTemplate())
+    return FTD->getCanonicalDecl();
+
+  if (auto *FTD = FD->getDescribedFunctionTemplate())
+    return FTD->getCanonicalDecl();
+
+  if (FunctionDecl *Pattern =
+          FD->getTemplateInstantiationPattern(/*ForDefinition=*/false)) {
+    if (auto *FTD = Pattern->getDescribedFunctionTemplate())
+      return FTD->getCanonicalDecl();
+    if (auto *FTD = Pattern->getPrimaryTemplate())
+      return FTD->getCanonicalDecl();
+  }
+
+  return nullptr;
+}
+
+static ClassTemplateDecl *GetClassTemplatePattern(ClassTemplateDecl *CTD) {
+  while (ClassTemplateDecl *Pattern = CTD->getInstantiatedFromMemberTemplate())
+    CTD = Pattern;
+  return CTD;
+}
+
+static ClassTemplateDecl *GetClassTemplateDecl(CXXRecordDecl *RD) {
+  if (auto *Spec = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+    return Spec->getSpecializedTemplate();
+  return RD->getDescribedClassTemplate();
+}
+
+static TemplateParameterList *
+SubstTemplateParameterList(Sema &S, TemplateParameterList *TPL, DeclContext *DC,
+                           const MultiLevelTemplateArgumentList &Args) {
+  TemplateParameterList *InstTPL =
+      S.SubstTemplateParams(TPL, DC, Args,
+                            /*EvaluateConstraints=*/false);
+  if (!InstTPL || !TPL->getRequiresClause())
+    return InstTPL;
+
+  ExprResult InstRequiresClause =
+      S.SubstConstraintExprWithoutSatisfaction(TPL->getRequiresClause(), Args);
+  if (!InstRequiresClause.isUsable())
+    return nullptr;
+
+  return TemplateParameterList::Create(
+      S.Context, InstTPL->getTemplateLoc(), InstTPL->getLAngleLoc(),
+      InstTPL->asArray(), InstTPL->getRAngleLoc(), InstRequiresClause.get());
+}
+
+static AccessResult
+DeduceTemplateArguments(Sema &S, FriendTemplateDecl *FTD, DeclContext *DC,
+                        const TemplateSpecializationType *TST,
+                        ArrayRef<TemplateParameterList *> TPLists,
+                        TemplateSpecCandidateSet *FailedTSC,
+                        MultiLevelTemplateArgumentList &DeducedArgs) {
+  const auto *RD = dyn_cast<CXXRecordDecl>(DC);
+  if (!RD)
+    return AR_inaccessible;
+
+  ClassTemplateDecl *CandidateCTD = RD->getDescribedClassTemplate();
+  ArrayRef<TemplateArgument> CandidateArgs;
+  if (CandidateCTD) {
+    CandidateArgs = CandidateCTD->getInjectedTemplateArgs(S.Context);
+  } else {
+    const auto *Spec = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+    if (!Spec)
+      return AR_inaccessible;
+    CandidateCTD = Spec->getSpecializedTemplate();
+    CandidateArgs = Spec->getTemplateArgs().asArray();
+  }
+
+  auto *PatternCTD = dyn_cast_if_present<ClassTemplateDecl>(
+      TST->getTemplateName().getAsTemplateDecl());
+  if (!PatternCTD || !declaresSameEntity(GetClassTemplatePattern(CandidateCTD),
+                                         GetClassTemplatePattern(PatternCTD)))
+    return AR_inaccessible;
+
+  if (S.DeduceTemplateArguments(FTD, PatternCTD, CandidateCTD, TPLists,
+                                TST->template_arguments(), CandidateArgs,
+                                FTD->getLocation(), FailedTSC, DeducedArgs))
+    return AR_accessible;
+
+  return RD->isDependentContext() ? AR_dependent : AR_inaccessible;
 }
 
 /// Checks whether one class might instantiate to the other.
@@ -283,8 +398,12 @@ static bool MightInstantiateTo(const CXXRecordDecl *From,
 
   const DeclContext *FromDC = From->getDeclContext()->getPrimaryContext();
   const DeclContext *ToDC = To->getDeclContext()->getPrimaryContext();
-  if (FromDC == ToDC) return true;
-  if (FromDC->isFileContext() || ToDC->isFileContext()) return false;
+
+  if (FromDC == ToDC)
+    return true;
+
+  if (FromDC->isFileContext() || ToDC->isFileContext())
+    return false;
 
   // Be conservative.
   return true;
@@ -342,9 +461,7 @@ static AccessResult IsDerivedFromInclusive(const CXXRecordDecl *Derived,
   return OnFailure;
 }
 
-
-static bool MightInstantiateTo(Sema &S, DeclContext *Context,
-                               DeclContext *Friend) {
+static bool MightInstantiateTo(DeclContext *Context, DeclContext *Friend) {
   if (Friend == Context)
     return true;
 
@@ -363,7 +480,7 @@ static bool MightInstantiateTo(Sema &S, DeclContext *Context,
 
 // Asks whether the type in 'context' can ever instantiate to the type
 // in 'friend'.
-static bool MightInstantiateTo(Sema &S, CanQualType Context, CanQualType Friend) {
+static bool MightInstantiateTo(CanQualType Context, CanQualType Friend) {
   if (Friend == Context)
     return true;
 
@@ -374,49 +491,66 @@ static bool MightInstantiateTo(Sema &S, CanQualType Context, CanQualType Friend)
   return true;
 }
 
-static bool MightInstantiateTo(Sema &S,
-                               FunctionDecl *Context,
-                               FunctionDecl *Friend) {
-  if (Context->getDeclName() != Friend->getDeclName())
+static bool MightInstantiateTo(CanQual<FunctionProtoType> Context,
+                               CanQual<FunctionProtoType> Friend) {
+  if (Friend.getQualifiers() != Context.getQualifiers())
     return false;
 
-  if (!MightInstantiateTo(S,
-                          Context->getDeclContext(),
-                          Friend->getDeclContext()))
+  if (Friend->getNumParams() != Context->getNumParams())
     return false;
 
-  CanQual<FunctionProtoType> FriendTy
-    = S.Context.getCanonicalType(Friend->getType())
-         ->getAs<FunctionProtoType>();
-  CanQual<FunctionProtoType> ContextTy
-    = S.Context.getCanonicalType(Context->getType())
-         ->getAs<FunctionProtoType>();
-
-  // There isn't any way that I know of to add qualifiers
-  // during instantiation.
-  if (FriendTy.getQualifiers() != ContextTy.getQualifiers())
+  if (!MightInstantiateTo(Context->getReturnType(), Friend->getReturnType()))
     return false;
 
-  if (FriendTy->getNumParams() != ContextTy->getNumParams())
-    return false;
-
-  if (!MightInstantiateTo(S, ContextTy->getReturnType(),
-                          FriendTy->getReturnType()))
-    return false;
-
-  for (unsigned I = 0, E = FriendTy->getNumParams(); I != E; ++I)
-    if (!MightInstantiateTo(S, ContextTy->getParamType(I),
-                            FriendTy->getParamType(I)))
+  for (unsigned I = 0, E = Friend->getNumParams(); I != E; ++I)
+    if (!MightInstantiateTo(Context->getParamType(I), Friend->getParamType(I)))
       return false;
 
   return true;
 }
 
-static bool MightInstantiateTo(Sema &S,
-                               FunctionTemplateDecl *Context,
+static bool MightInstantiateTo(ASTContext &Ctx, DeclarationName Context,
+                               DeclarationName Friend) {
+  if (Context == Friend)
+    return true;
+
+  if (Context.getNameKind() != Friend.getNameKind())
+    return false;
+
+  switch (Context.getNameKind()) {
+  case DeclarationName::CXXConstructorName:
+  case DeclarationName::CXXDestructorName:
+  case DeclarationName::CXXConversionFunctionName:
+    return MightInstantiateTo(Ctx.getCanonicalType(Context.getCXXNameType()),
+                              Ctx.getCanonicalType(Friend.getCXXNameType()));
+
+  default:
+    return false;
+  }
+}
+
+static bool MightInstantiateTo(ASTContext &Ctx, FunctionDecl *Context,
+                               FunctionDecl *Friend) {
+  if (!MightInstantiateTo(Ctx, Context->getDeclName(), Friend->getDeclName()))
+    return false;
+
+  DeclContext *ContextDC = Context->getDeclContext();
+  DeclContext *FriendDC = Friend->getDeclContext();
+
+  if (!FriendDC->isDependentContext() &&
+      !MightInstantiateTo(ContextDC, FriendDC))
+    return false;
+
+  CanQual<FunctionProtoType> FriendTy = GetCanonicalFunctionProto(Ctx, Friend);
+  CanQual<FunctionProtoType> ContextTy =
+      GetCanonicalFunctionProto(Ctx, Context);
+
+  return MightInstantiateTo(ContextTy, FriendTy);
+}
+
+static bool MightInstantiateTo(ASTContext &Ctx, FunctionTemplateDecl *Context,
                                FunctionTemplateDecl *Friend) {
-  return MightInstantiateTo(S,
-                            Context->getTemplatedDecl(),
+  return MightInstantiateTo(Ctx, Context->getTemplatedDecl(),
                             Friend->getTemplatedDecl());
 }
 
@@ -477,7 +611,7 @@ static AccessResult MatchesFriend(Sema &S,
     }
 
     // It's a match.
-    if (Friend == CTD->getCanonicalDecl())
+    if (declaresSameEntity(Friend, CTD))
       return AR_accessible;
 
     // If the context isn't dependent, it can't be a dependent match.
@@ -491,8 +625,7 @@ static AccessResult MatchesFriend(Sema &S,
 
     // If the class's context can't instantiate to the friend's
     // context, it can't be a dependent match.
-    if (!MightInstantiateTo(S, CTD->getDeclContext(),
-                            Friend->getDeclContext()))
+    if (!MightInstantiateTo(CTD->getDeclContext(), Friend->getDeclContext()))
       continue;
 
     // Otherwise, it's a dependent match.
@@ -514,7 +647,7 @@ static AccessResult MatchesFriend(Sema &S,
     if (Friend == *I)
       return AR_accessible;
 
-    if (EC.isDependent() && MightInstantiateTo(S, *I, Friend))
+    if (EC.isDependent() && MightInstantiateTo(S.Context, *I, Friend))
       OnFailure = AR_dependent;
   }
 
@@ -533,21 +666,336 @@ static AccessResult MatchesFriend(Sema &S,
   for (SmallVectorImpl<FunctionDecl*>::const_iterator
          I = EC.Functions.begin(), E = EC.Functions.end(); I != E; ++I) {
 
-    FunctionTemplateDecl *FTD = (*I)->getPrimaryTemplate();
-    if (!FTD)
-      FTD = (*I)->getDescribedFunctionTemplate();
+    FunctionTemplateDecl *FTD = TryGetFunctionTemplateDecl(*I);
     if (!FTD)
       continue;
-
-    FTD = FTD->getCanonicalDecl();
 
     if (Friend == FTD)
       return AR_accessible;
 
-    if (EC.isDependent() && MightInstantiateTo(S, FTD, Friend))
+    if (EC.isDependent() && MightInstantiateTo(S.Context, FTD, Friend))
       OnFailure = AR_dependent;
   }
 
+  return OnFailure;
+}
+
+static AccessResult MatchesFriend(Sema &S, const EffectiveContext &EC,
+                                  NamedDecl *ND) {
+  ND = cast<NamedDecl>(ND->getCanonicalDecl());
+  if (ClassTemplateDecl *CTD = dyn_cast<ClassTemplateDecl>(ND))
+    return MatchesFriend(S, EC, CTD);
+
+  if (FunctionTemplateDecl *FTD = dyn_cast<FunctionTemplateDecl>(ND))
+    return MatchesFriend(S, EC, FTD);
+
+  if (CXXRecordDecl *RD = dyn_cast<CXXRecordDecl>(ND))
+    return MatchesFriend(S, EC, RD);
+
+  assert(isa<FunctionDecl>(ND) && "unknown friend decl kind");
+  return MatchesFriend(S, EC, cast<FunctionDecl>(ND));
+}
+
+static AccessResult MatchesFriend(Sema &S, FriendTemplateDecl *FTD,
+                                  DeclarationName FriendName,
+                                  TagTypeKind FriendTagKind,
+                                  ClassTemplateDecl *ContextCTD,
+                                  const TemplateSpecializationType *FriendTST,
+                                  ArrayRef<TemplateParameterList *> TPL,
+                                  TemplateParameterList *MemberTPL,
+                                  TemplateSpecCandidateSet *FailedTSC) {
+  if (FriendName != ContextCTD->getDeclName())
+    return AR_inaccessible;
+
+  CXXRecordDecl *ContextRD = ContextCTD->getTemplatedDecl();
+  if ((FriendTagKind == TagTypeKind::Union) != ContextRD->isUnion())
+    return AR_inaccessible;
+
+  MultiLevelTemplateArgumentList DeducedArgs;
+  AccessResult QualifierResult =
+      DeduceTemplateArguments(S, FTD, ContextCTD->getDeclContext(), FriendTST,
+                              TPL, FailedTSC, DeducedArgs);
+  if (QualifierResult != AR_accessible)
+    return QualifierResult;
+
+  Sema::InstantiatingTemplate Inst(S, FTD->getLocation(), FTD);
+  if (Inst.isInvalid())
+    return AR_inaccessible;
+
+  TemplateDeductionInfo Info(FTD->getLocation());
+  Sema::SFINAETrap Trap(S, Info);
+  LocalInstantiationScope InstantiationScope(S);
+  TemplateParameterList *InstTPL = SubstTemplateParameterList(
+      S, MemberTPL, ContextCTD->getDeclContext(), DeducedArgs);
+  if (!InstTPL || Trap.hasErrorOccurred())
+    return ContextCTD->getDeclContext()->isDependentContext() ? AR_dependent
+                                                              : AR_inaccessible;
+
+  DeclContext *ContextDC = ContextCTD->getDeclContext();
+  Sema::TemplateCompareNewDeclInfo FriendInfo(ContextDC, ContextDC,
+                                              FTD->getLocation());
+  if (S.TemplateParameterListsAreEqual(
+          FriendInfo, InstTPL, ContextCTD, ContextCTD->getTemplateParameters(),
+          /*Complain=*/false, Sema::TPL_TemplateMatch))
+    return AR_accessible;
+  return ContextCTD->getDeclContext()->isDependentContext() ? AR_dependent
+                                                            : AR_inaccessible;
+}
+
+static AccessResult MatchesFriend(Sema &S, const EffectiveContext &EC,
+                                  FriendTemplateDecl *FTD,
+                                  ClassTemplateDecl *FriendCTD,
+                                  NestedNameSpecifier Qualifier,
+                                  TemplateSpecCandidateSet *FailedTSC) {
+  const auto *FriendTST =
+      GetQualifierClassTemplateSpecializationType(S.Context, Qualifier);
+  if (!FriendTST)
+    return MatchesFriend(S, EC, FriendCTD);
+
+  ArrayRef<TemplateParameterList *> TPLists =
+      FTD->getFriendTypeTemplateParameterLists();
+  if (TPLists.empty())
+    return AR_inaccessible;
+
+  AccessResult OnFailure = AR_inaccessible;
+  for (CXXRecordDecl *RD : EC.Records) {
+    ClassTemplateDecl *ContextCTD = GetClassTemplateDecl(RD);
+    if (!ContextCTD)
+      continue;
+
+    AccessResult Result = MatchesFriend(
+        S, FTD, FriendCTD->getDeclName(),
+        FriendCTD->getTemplatedDecl()->getTagKind(), ContextCTD, FriendTST,
+        TPLists.drop_back(), TPLists.back(), FailedTSC);
+    if (Result == AR_accessible)
+      return AR_accessible;
+    if (Result == AR_dependent)
+      OnFailure = AR_dependent;
+  }
+
+  return OnFailure;
+}
+
+static AccessResult MatchesFriend(Sema &S, const EffectiveContext &EC,
+                                  FriendTemplateDecl *FriendTD,
+                                  TemplateName Template,
+                                  ClassTemplateDecl *FriendCTD,
+                                  TemplateSpecCandidateSet *FailedTSC) {
+  NestedNameSpecifier Qualifier = Template.getQualifier();
+  if (Template.getAsUsingShadowDecl())
+    Qualifier = FriendCTD->getTemplatedDecl()->getQualifier();
+  return MatchesFriend(S, EC, FriendTD, FriendCTD, Qualifier, FailedTSC);
+}
+
+static AccessResult MatchesFriend(Sema &S, const EffectiveContext &EC,
+                                  FriendTemplateDecl *FriendTD,
+                                  ClassTemplateDecl *FriendCTD,
+                                  TemplateSpecCandidateSet *FailedTSC) {
+  return MatchesFriend(S, EC, FriendTD, FriendCTD,
+                       FriendCTD->getTemplatedDecl()->getQualifier(),
+                       FailedTSC);
+}
+
+static AccessResult MatchesFriend(Sema &S, FriendTemplateDecl *FTD,
+                                  FunctionDecl *FriendFD,
+                                  FunctionTemplateDecl *FriendFunctionTD,
+                                  FunctionDecl *ContextFD,
+                                  const TemplateSpecializationType *FriendTST,
+                                  ArrayRef<TemplateParameterList *> TPL,
+                                  TemplateSpecCandidateSet *FailedTSC) {
+  if (!MightInstantiateTo(S.Context, ContextFD->getDeclName(),
+                          FriendFD->getDeclName()))
+    return AR_inaccessible;
+
+  FunctionTemplateDecl *ContextFunctionTD =
+      TryGetFunctionTemplateDecl(ContextFD);
+
+  if (FriendFunctionTD && !ContextFunctionTD)
+    return AR_inaccessible;
+
+  if (ContextFunctionTD && !FriendFunctionTD)
+    return AR_inaccessible;
+
+  DeclContext *ContextDC = ContextFD->getDeclContext();
+  AccessResult OnFailure =
+      ContextDC->isDependentContext() ? AR_dependent : AR_inaccessible;
+
+  MultiLevelTemplateArgumentList DeducedArgs;
+  AccessResult QualifierResult = DeduceTemplateArguments(
+      S, FTD, ContextDC, FriendTST, TPL, FailedTSC, DeducedArgs);
+  if (QualifierResult != AR_accessible)
+    return QualifierResult;
+
+  Sema::InstantiatingTemplate Inst(S, FTD->getLocation(), FTD);
+  if (Inst.isInvalid())
+    return AR_inaccessible;
+
+  TemplateDeductionInfo Info(FTD->getLocation());
+  Sema::SFINAETrap Trap(S, Info);
+  LocalInstantiationScope InstantiationScope(S);
+  Sema::TemplateCompareNewDeclInfo FriendInfo(ContextDC, ContextDC,
+                                              FTD->getLocation());
+  if (FriendFunctionTD) {
+    TemplateParameterList *InstTPL = SubstTemplateParameterList(
+        S, FriendFunctionTD->getTemplateParameters(), ContextDC, DeducedArgs);
+    if (!InstTPL || !S.TemplateParameterListsAreEqual(
+                        FriendInfo, InstTPL, ContextFunctionTD,
+                        ContextFunctionTD->getTemplateParameters(),
+                        /*Complain=*/false, Sema::TPL_TemplateMatch))
+      return OnFailure;
+  }
+
+  QualType InstFriendType =
+      S.SubstType(FriendFD->getType(), DeducedArgs, FriendFD->getLocation(),
+                  FriendFD->getDeclName());
+  if (InstFriendType.isNull() || Trap.hasErrorOccurred() ||
+      !S.Context.hasSameType(InstFriendType, ContextFD->getType()))
+    return OnFailure;
+
+  if (!FriendFunctionTD)
+    return AR_accessible;
+
+  AssociatedConstraint FriendRC = FriendFD->getTrailingRequiresClause();
+  AssociatedConstraint ContextRC = ContextFD->getTrailingRequiresClause();
+  if (FriendRC.isNull() != ContextRC.isNull())
+    return AR_inaccessible;
+
+  if (!FriendRC)
+    return AR_accessible;
+
+  ExprResult InstFriendRC = S.SubstConstraintExprWithoutSatisfaction(
+      const_cast<Expr *>(FriendRC.ConstraintExpr), DeducedArgs);
+  bool ConstraintsMatch =
+      InstFriendRC.isUsable() &&
+      S.AreConstraintExpressionsEqual(ContextFD, ContextRC.ConstraintExpr,
+                                      FriendInfo, InstFriendRC.get());
+  if (!ConstraintsMatch) {
+    ExprResult InstContextRC = S.SubstConstraintExprWithoutSatisfaction(
+        const_cast<Expr *>(ContextRC.ConstraintExpr), DeducedArgs);
+    ConstraintsMatch = InstFriendRC.isUsable() && InstContextRC.isUsable() &&
+                       S.AreConstraintExpressionsEqual(
+                           /*Old=*/nullptr, InstContextRC.get(), FriendInfo,
+                           InstFriendRC.get());
+  }
+
+  if (!ConstraintsMatch)
+    return OnFailure;
+
+  return Trap.hasErrorOccurred() ? AR_inaccessible : AR_accessible;
+}
+
+static AccessResult MatchesFriend(Sema &S, const EffectiveContext &EC,
+                                  FriendTemplateDecl *FriendTD,
+                                  FunctionDecl *FriendFD,
+                                  FunctionTemplateDecl *FriendFunctionTD,
+                                  TemplateSpecCandidateSet *FailedTSC) {
+  const auto *FriendTST = GetQualifierClassTemplateSpecializationType(
+      S.Context, FriendFD->getQualifier());
+  if (!FriendTST)
+    return AR_inaccessible;
+
+  ArrayRef<TemplateParameterList *> TPLists =
+      FriendTD->getFriendTypeTemplateParameterLists();
+  if (TPLists.empty())
+    return AR_inaccessible;
+
+  AccessResult OnFailure = AR_inaccessible;
+  for (FunctionDecl *FD : EC.Functions) {
+    AccessResult Result = MatchesFriend(S, FriendTD, FriendFD, FriendFunctionTD,
+                                        FD, FriendTST, TPLists, FailedTSC);
+    if (Result == AR_accessible)
+      return AR_accessible;
+
+    if (Result == AR_dependent)
+      OnFailure = AR_dependent;
+  }
+  return OnFailure;
+}
+
+static AccessResult MatchesFriend(Sema &S, const EffectiveContext &EC,
+                                  FriendTemplateDecl *FTD,
+                                  FunctionTemplateDecl *FriendFunctionTD,
+                                  TemplateSpecCandidateSet *FailedTSC) {
+  return MatchesFriend(S, EC, FTD, FriendFunctionTD->getTemplatedDecl(),
+                       FriendFunctionTD, FailedTSC);
+}
+
+static AccessResult MatchesFriend(Sema &S, const EffectiveContext &EC,
+                                  FriendTemplateDecl *FTD,
+                                  FunctionDecl *FriendFD,
+                                  TemplateSpecCandidateSet *FailedTSC) {
+  return MatchesFriend(S, EC, FTD, FriendFD,
+                       /*FriendFunctionTD=*/nullptr, FailedTSC);
+}
+
+static AccessResult MatchesFriend(Sema &S, const EffectiveContext &EC,
+                                  FriendTemplateDecl *FTD, NamedDecl *ND,
+                                  TemplateSpecCandidateSet *FailedTSC) {
+  TemplateName Template = FTD->getFriendTemplateName();
+  if (auto *CTD =
+          dyn_cast_if_present<ClassTemplateDecl>(Template.getAsTemplateDecl()))
+    return MatchesFriend(S, EC, FTD, Template, CTD, FailedTSC);
+  if (auto *CTD = dyn_cast<ClassTemplateDecl>(ND))
+    return MatchesFriend(S, EC, FTD, CTD, FailedTSC);
+  if (auto *FunctionTD = dyn_cast<FunctionTemplateDecl>(ND))
+    return MatchesFriend(S, EC, FTD, FunctionTD, FailedTSC);
+  if (auto *FD = dyn_cast<FunctionDecl>(ND))
+    return MatchesFriend(S, EC, FTD, FD, FailedTSC);
+  return MatchesFriend(S, EC, ND);
+}
+
+static AccessResult MatchesFriend(Sema &S, const EffectiveContext &EC,
+                                  FriendTemplateDecl *FTD,
+                                  TypeSourceInfo *FriendTSI,
+                                  TemplateSpecCandidateSet *FailedTSC) {
+  QualType FriendType = FriendTSI->getType();
+  if (!FriendType->isDependentType())
+    return MatchesFriend(S, EC, S.Context.getCanonicalType(FriendType));
+
+  AccessResult OnFailure = AR_inaccessible;
+  const auto *FriendDNT = FriendType->getAs<DependentNameType>();
+  if (!FriendDNT)
+    return OnFailure;
+
+  const auto *FriendTST = GetQualifierClassTemplateSpecializationType(
+      S.Context, FriendDNT->getQualifier());
+  if (!FriendTST)
+    return OnFailure;
+
+  ArrayRef<TemplateParameterList *> TPLists =
+      FTD->getFriendTypeTemplateParameterLists();
+  if (TPLists.empty())
+    return OnFailure;
+
+  TagTypeKind FriendTagKind =
+      TypeWithKeyword::getTagTypeKindForKeyword(FriendDNT->getKeyword());
+  for (CXXRecordDecl *RD : EC.Records) {
+    if (RD->getDeclName() != FriendDNT->getIdentifier())
+      continue;
+
+    if (ClassTemplateDecl *ContextCTD = GetClassTemplateDecl(RD)) {
+      AccessResult Result = MatchesFriend(
+          S, FTD, FriendDNT->getIdentifier(), FriendTagKind, ContextCTD,
+          FriendTST, TPLists.drop_back(), TPLists.back(), FailedTSC);
+      if (Result == AR_accessible)
+        return AR_accessible;
+      if (Result == AR_dependent)
+        OnFailure = AR_dependent;
+      continue;
+    }
+
+    if ((FriendTagKind == TagTypeKind::Union) != RD->isUnion())
+      continue;
+
+    MultiLevelTemplateArgumentList DeducedArgs;
+    AccessResult Result =
+        DeduceTemplateArguments(S, FTD, RD->getDeclContext(), FriendTST,
+                                TPLists, FailedTSC, DeducedArgs);
+    if (Result == AR_accessible)
+      return AR_accessible;
+    if (Result == AR_dependent)
+      OnFailure = AR_dependent;
+  }
   return OnFailure;
 }
 
@@ -556,40 +1004,48 @@ static AccessResult MatchesFriend(Sema &S,
 static AccessResult MatchesFriend(Sema &S,
                                   const EffectiveContext &EC,
                                   FriendDecl *FriendD) {
-  // Whitelist accesses if there's an invalid or unsupported friend
-  // declaration.
-  if (FriendD->isInvalidDecl() || FriendD->isUnsupportedFriend())
+  // Whitelist accesses if there's an invalid friend declaration.
+  if (FriendD->isInvalidDecl())
     return AR_accessible;
+
+  if (NamedDecl *Friend = FriendD->getFriendDecl())
+    return MatchesFriend(S, EC, Friend);
 
   if (TypeSourceInfo *T = FriendD->getFriendType())
     return MatchesFriend(S, EC, T->getType()->getCanonicalTypeUnqualified());
 
-  NamedDecl *Friend
-    = cast<NamedDecl>(FriendD->getFriendDecl()->getCanonicalDecl());
-
-  // FIXME: declarations with dependent or templated scope.
-
-  if (isa<ClassTemplateDecl>(Friend))
-    return MatchesFriend(S, EC, cast<ClassTemplateDecl>(Friend));
-
-  if (isa<FunctionTemplateDecl>(Friend))
-    return MatchesFriend(S, EC, cast<FunctionTemplateDecl>(Friend));
-
-  if (isa<CXXRecordDecl>(Friend))
-    return MatchesFriend(S, EC, cast<CXXRecordDecl>(Friend));
-
-  assert(isa<FunctionDecl>(Friend) && "unknown friend decl kind");
-  return MatchesFriend(S, EC, cast<FunctionDecl>(Friend));
+  return AR_inaccessible;
 }
 
-static AccessResult GetFriendKind(Sema &S,
-                                  const EffectiveContext &EC,
-                                  const CXXRecordDecl *Class) {
+static AccessResult MatchesFriend(Sema &S, const EffectiveContext &EC,
+                                  FriendTemplateDecl *FTD,
+                                  TemplateSpecCandidateSet *FailedTSC) {
+  if (FTD->isInvalidDecl())
+    return AR_accessible;
+
+  if (NamedDecl *ND = FTD->getFriendDecl())
+    return MatchesFriend(S, EC, FTD, ND, FailedTSC);
+
+  if (TypeSourceInfo *TSI = FTD->getFriendType())
+    return MatchesFriend(S, EC, FTD, TSI, FailedTSC);
+
+  return AR_inaccessible;
+}
+
+static AccessResult GetFriendKind(Sema &S, const EffectiveContext &EC,
+                                  const CXXRecordDecl *Class,
+                                  TemplateSpecCandidateSet *FailedTSC) {
   AccessResult OnFailure = AR_inaccessible;
 
   // Okay, check friends.
-  for (auto *Friend : Class->friends()) {
-    switch (MatchesFriend(S, EC, Friend)) {
+  for (FriendDecl *Friend : Class->friends()) {
+    AccessResult AR;
+    if (auto *FTD = dyn_cast<FriendTemplateDecl>(Friend))
+      AR = MatchesFriend(S, EC, FTD, FailedTSC);
+    else
+      AR = MatchesFriend(S, EC, Friend);
+
+    switch (AR) {
     case AR_accessible:
       return AR_accessible;
 
@@ -613,6 +1069,7 @@ namespace {
 struct ProtectedFriendContext {
   Sema &S;
   const EffectiveContext &EC;
+  TemplateSpecCandidateSet *FailedTSC;
   const CXXRecordDecl *NamingClass;
   bool CheckDependent;
   bool EverDependent;
@@ -622,18 +1079,19 @@ struct ProtectedFriendContext {
 
   ProtectedFriendContext(Sema &S, const EffectiveContext &EC,
                          const CXXRecordDecl *InstanceContext,
-                         const CXXRecordDecl *NamingClass)
-    : S(S), EC(EC), NamingClass(NamingClass),
-      CheckDependent(InstanceContext->isDependentContext() ||
-                     NamingClass->isDependentContext()),
-      EverDependent(false) {}
+                         const CXXRecordDecl *NamingClass,
+                         TemplateSpecCandidateSet *FailedTSC)
+      : S(S), EC(EC), FailedTSC(FailedTSC), NamingClass(NamingClass),
+        CheckDependent(InstanceContext->isDependentContext() ||
+                       NamingClass->isDependentContext()),
+        EverDependent(false) {}
 
   /// Check classes in the current path for friendship, starting at
   /// the given index.
   bool checkFriendshipAlongPath(unsigned I) {
     assert(I < CurPath.size());
     for (unsigned E = CurPath.size(); I != E; ++I) {
-      switch (GetFriendKind(S, EC, CurPath[I])) {
+      switch (GetFriendKind(S, EC, CurPath[I], FailedTSC)) {
       case AR_accessible:   return true;
       case AR_inaccessible: continue;
       case AR_dependent:    EverDependent = true; continue;
@@ -720,9 +1178,9 @@ struct ProtectedFriendContext {
 ///     because the original target might have been more accessible
 ///     because of crazy subclassing.
 /// So we don't implement that.
-static AccessResult GetProtectedFriendKind(Sema &S, const EffectiveContext &EC,
-                                           const CXXRecordDecl *InstanceContext,
-                                           const CXXRecordDecl *NamingClass) {
+static AccessResult GetProtectedFriendKind(
+    Sema &S, const EffectiveContext &EC, const CXXRecordDecl *InstanceContext,
+    const CXXRecordDecl *NamingClass, TemplateSpecCandidateSet *FailedTSC) {
   assert(InstanceContext == nullptr ||
          InstanceContext->getCanonicalDecl() == InstanceContext);
   assert(NamingClass->getCanonicalDecl() == NamingClass);
@@ -730,19 +1188,20 @@ static AccessResult GetProtectedFriendKind(Sema &S, const EffectiveContext &EC,
   // If we don't have an instance context, our constraints give us
   // that NamingClass <= P <= NamingClass, i.e. P == NamingClass.
   // This is just the usual friendship check.
-  if (!InstanceContext) return GetFriendKind(S, EC, NamingClass);
+  if (!InstanceContext)
+    return GetFriendKind(S, EC, NamingClass, FailedTSC);
 
-  ProtectedFriendContext PRC(S, EC, InstanceContext, NamingClass);
+  ProtectedFriendContext PRC(S, EC, InstanceContext, NamingClass, FailedTSC);
   if (PRC.findFriendship(InstanceContext)) return AR_accessible;
   if (PRC.EverDependent) return AR_dependent;
   return AR_inaccessible;
 }
 
-static AccessResult HasAccess(Sema &S,
-                              const EffectiveContext &EC,
+static AccessResult HasAccess(Sema &S, const EffectiveContext &EC,
                               const CXXRecordDecl *NamingClass,
                               AccessSpecifier Access,
-                              const AccessTarget &Target) {
+                              const AccessTarget &Target,
+                              TemplateSpecCandidateSet *FailedTSC) {
   assert(NamingClass->getCanonicalDecl() == NamingClass &&
          "declaration should be canonicalized before being passed here");
 
@@ -862,7 +1321,8 @@ static AccessResult HasAccess(Sema &S,
       if (!InstanceContext) return AR_dependent;
     }
 
-    switch (GetProtectedFriendKind(S, EC, InstanceContext, NamingClass)) {
+    switch (GetProtectedFriendKind(S, EC, InstanceContext, NamingClass,
+                                   FailedTSC)) {
     case AR_accessible: return AR_accessible;
     case AR_inaccessible: return OnFailure;
     case AR_dependent: return AR_dependent;
@@ -870,7 +1330,7 @@ static AccessResult HasAccess(Sema &S,
     llvm_unreachable("impossible friendship kind");
   }
 
-  switch (GetFriendKind(S, EC, NamingClass)) {
+  switch (GetFriendKind(S, EC, NamingClass, FailedTSC)) {
   case AR_accessible: return AR_accessible;
   case AR_inaccessible: return OnFailure;
   case AR_dependent: return AR_dependent;
@@ -983,7 +1443,8 @@ static CXXBasePath *FindBestPath(Sema &S,
       AccessSpecifier BaseAccess = I->Base->getAccessSpecifier();
       PathAccess = std::max(PathAccess, BaseAccess);
 
-      switch (HasAccess(S, EC, NC, PathAccess, Target)) {
+      switch (HasAccess(S, EC, NC, PathAccess, Target,
+                        /*FailedTSC=*/nullptr)) {
       case AR_inaccessible: break;
       case AR_accessible:
         PathAccess = AS_public;
@@ -1179,7 +1640,8 @@ static void DiagnoseAccessPath(Sema &S,
     accessSoFar = D->getAccess();
     const CXXRecordDecl *declaringClass = entity.getDeclaringClass();
 
-    switch (HasAccess(S, EC, declaringClass, accessSoFar, entity)) {
+    switch (HasAccess(S, EC, declaringClass, accessSoFar, entity,
+                      /*FailedTSC=*/nullptr)) {
     // If the declaration is accessible when named in its declaring
     // class, then we must be constrained by the path.
     case AR_accessible:
@@ -1222,7 +1684,8 @@ static void DiagnoseAccessPath(Sema &S,
       accessSoFar = baseAccess;
     }
 
-    switch (HasAccess(S, EC, derivingClass, accessSoFar, entity)) {
+    switch (HasAccess(S, EC, derivingClass, accessSoFar, entity,
+                      /*FailedTSC=*/nullptr)) {
     case AR_inaccessible: break;
     case AR_accessible:
       accessSoFar = AS_public;
@@ -1326,9 +1789,9 @@ static bool IsMicrosoftUsingDeclarationAccessBug(Sema& S,
 
 /// Determines whether the accessed entity is accessible.  Public members
 /// have been weeded out by this point.
-static AccessResult IsAccessible(Sema &S,
-                                 const EffectiveContext &EC,
-                                 AccessTarget &Entity) {
+static AccessResult IsAccessible(Sema &S, const EffectiveContext &EC,
+                                 AccessTarget &Entity,
+                                 TemplateSpecCandidateSet *FailedTSC) {
   // Determine the actual naming class.
   const CXXRecordDecl *NamingClass = Entity.getEffectiveNamingClass();
 
@@ -1340,7 +1803,8 @@ static AccessResult IsAccessible(Sema &S,
   // which don't require [M4] or [B4]. These are by far the most
   // common forms of privileged access.
   if (UnprivilegedAccess != AS_none) {
-    switch (HasAccess(S, EC, NamingClass, UnprivilegedAccess, Entity)) {
+    switch (
+        HasAccess(S, EC, NamingClass, UnprivilegedAccess, Entity, FailedTSC)) {
     case AR_dependent:
       // This is actually an interesting policy decision.  We don't
       // *have* to delay immediately here: we can do the full access
@@ -1369,7 +1833,7 @@ static AccessResult IsAccessible(Sema &S,
     const CXXRecordDecl *DeclaringClass = Entity.getDeclaringClass();
 
     FinalAccess = Target->getAccess();
-    switch (HasAccess(S, EC, DeclaringClass, FinalAccess, Entity)) {
+    switch (HasAccess(S, EC, DeclaringClass, FinalAccess, Entity, FailedTSC)) {
     case AR_accessible:
       // Target is accessible at EC when named in its declaring class.
       // We can now hill-climb and simply check whether the declaring
@@ -1421,25 +1885,30 @@ static void DelayDependentAccess(Sema &S,
                               Entity.getDiag());
 }
 
-/// Checks access to an entity from the given effective context.
-static AccessResult CheckEffectiveAccess(Sema &S,
-                                         const EffectiveContext &EC,
+static AccessResult CheckEffectiveAccess(Sema &S, const EffectiveContext &EC,
                                          SourceLocation Loc,
-                                         AccessTarget &Entity) {
-  assert(Entity.getAccess() != AS_public && "called for public access!");
+                                         AccessTarget &Entity,
+                                         TemplateSpecCandidateSet *FailedTSC) {
+  assert((Entity.isQuiet() || FailedTSC) &&
+         "non-quiet access check requires a candidate set");
 
-  switch (IsAccessible(S, EC, Entity)) {
+  switch (IsAccessible(S, EC, Entity, FailedTSC)) {
   case AR_dependent:
     DelayDependentAccess(S, EC, Loc, Entity);
     return AR_dependent;
 
-  case AR_inaccessible:
+  case AR_inaccessible: {
     if (S.getLangOpts().MSVCCompat &&
         IsMicrosoftUsingDeclarationAccessBug(S, Loc, Entity))
       return AR_accessible;
-    if (!Entity.isQuiet())
-      DiagnoseBadAccess(S, Loc, EC, Entity);
+
+    if (Entity.isQuiet())
+      return AR_inaccessible;
+
+    DiagnoseBadAccess(S, Loc, EC, Entity);
+    FailedTSC->NoteCandidates(S, Loc);
     return AR_inaccessible;
+  }
 
   case AR_accessible:
     return AR_accessible;
@@ -1447,6 +1916,20 @@ static AccessResult CheckEffectiveAccess(Sema &S,
 
   // silence unnecessary warning
   llvm_unreachable("invalid access result");
+}
+
+static AccessResult CheckEffectiveAccess(Sema &S, const EffectiveContext &EC,
+                                         SourceLocation Loc,
+                                         AccessTarget &Entity) {
+  assert(Entity.getAccess() != AS_public && "called for public access!");
+
+  if (Entity.isQuiet())
+    return CheckEffectiveAccess(S, EC, Loc, Entity, /*FailedTSC=*/nullptr);
+
+  TemplateSpecCandidateSet FailedTSC(
+      Loc, /*ForTakingAddress=*/false,
+      TemplateSpecCandidateSetKind::FriendTemplate);
+  return CheckEffectiveAccess(S, EC, Loc, Entity, &FailedTSC);
 }
 
 static Sema::AccessResult CheckAccess(Sema &S, SourceLocation Loc,
@@ -1933,7 +2416,8 @@ bool Sema::IsSimplyAccessible(NamedDecl *Target, CXXRecordDecl *NamingClass,
     AccessTarget Entity(Context, AccessedEntity::Member, NamingClass,
                         DeclAccessPair::make(Target, AS_none), BaseType);
     EffectiveContext EC(CurContext);
-    return ::IsAccessible(*this, EC, Entity) != ::AR_inaccessible;
+    return ::IsAccessible(*this, EC, Entity, /*FailedTSC=*/nullptr) !=
+           ::AR_inaccessible;
   }
 
   if (ObjCIvarDecl *Ivar = dyn_cast<ObjCIvarDecl>(Target)) {

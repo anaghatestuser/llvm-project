@@ -791,6 +791,13 @@ public:
     }
   }
 
+  void VisitFriendTemplateDecl(const FriendTemplateDecl *D) {
+    for (TemplateParameterList *TPL : D->getFriendTypeTemplateParameterLists())
+      dumpTemplateParameters(TPL);
+    if (D->getFriendTemplateName().isNull())
+      VisitFriendDecl(D);
+  }
+
   void VisitObjCMethodDecl(const ObjCMethodDecl *D) {
     if (D->isThisDeclarationADefinition())
       dumpDeclContext(D);

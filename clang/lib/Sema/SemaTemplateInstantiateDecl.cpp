@@ -1990,68 +1990,157 @@ Decl *TemplateDeclInstantiator::VisitIndirectFieldDecl(IndirectFieldDecl *D) {
   return IndirectField;
 }
 
-Decl *TemplateDeclInstantiator::VisitFriendDecl(FriendDecl *D) {
-  // Handle friend type expressions by simply substituting template
-  // parameters into the pattern type and checking the result.
-  if (TypeSourceInfo *Ty = D->getFriendType()) {
-    TypeSourceInfo *InstTy;
-    // If this is an unsupported friend, don't bother substituting template
-    // arguments into it. The actual type referred to won't be used by any
-    // parts of Clang, and may not be valid for instantiating. Just use the
-    // same info for the instantiated friend.
-    if (D->isUnsupportedFriend()) {
-      InstTy = Ty;
-    } else {
-      if (D->isPackExpansion()) {
-        SmallVector<UnexpandedParameterPack, 2> Unexpanded;
-        SemaRef.collectUnexpandedParameterPacks(Ty->getTypeLoc(), Unexpanded);
-        assert(!Unexpanded.empty() && "Pack expansion without packs");
+static bool
+LookupQualifiedFriendType(Sema &SemaRef, NestedNameSpecifierLoc QualifierLoc,
+                          DeclarationName Name, SourceLocation NameLoc,
+                          bool HasTemplateKeyword, TemplateName &Template) {
+  if (!QualifierLoc)
+    return false;
 
-        bool ShouldExpand = true;
-        bool RetainExpansion = false;
-        UnsignedOrNone NumExpansions = std::nullopt;
-        if (SemaRef.CheckParameterPacksForExpansion(
-                D->getEllipsisLoc(), D->getSourceRange(), Unexpanded,
-                TemplateArgs, /*FailOnPackProducingTemplates=*/true,
-                ShouldExpand, RetainExpansion, NumExpansions))
-          return nullptr;
+  CXXScopeSpec SS;
+  SS.Adopt(QualifierLoc);
 
-        assert(!RetainExpansion &&
-               "should never retain an expansion for a variadic friend decl");
+  DeclContext *DC = SemaRef.computeDeclContext(SS, /*EnteringContext=*/true);
+  if (DC && !DC->isDependentContext() &&
+      SemaRef.RequireCompleteDeclContext(SS, DC)) {
+    DC = nullptr;
+  }
 
-        if (ShouldExpand) {
-          SmallVector<FriendDecl *> Decls;
-          for (unsigned I = 0; I != *NumExpansions; I++) {
-            Sema::ArgPackSubstIndexRAII SubstIndex(SemaRef, I);
-            TypeSourceInfo *TSI = SemaRef.SubstType(
-                Ty, TemplateArgs, D->getEllipsisLoc(), DeclarationName());
-            if (!TSI)
-              return nullptr;
+  if (!DC)
+    return false;
 
-            auto FD =
-                FriendDecl::Create(SemaRef.Context, Owner, D->getLocation(),
-                                   TSI, D->getFriendLoc());
+  LookupResult Result(SemaRef, Name, NameLoc, Sema::LookupOrdinaryName,
+                      SemaRef.forRedeclarationInCurContext());
+  if (!SemaRef.LookupQualifiedName(Result, DC))
+    return false;
 
-            FD->setAccess(AS_public);
-            Owner->addDecl(FD);
-            Decls.push_back(FD);
-          }
+  auto *CTD = Result.getAsSingle<ClassTemplateDecl>();
+  if (!CTD)
+    return false;
 
-          // Just drop this node; we have no use for it anymore.
-          return nullptr;
-        }
-      }
+  auto *FoundUsingShadow =
+      dyn_cast<UsingShadowDecl>(Result.getRepresentativeDecl());
 
-      InstTy = SemaRef.SubstType(Ty, TemplateArgs, D->getLocation(),
-                                 DeclarationName());
+  Template = SemaRef.Context.getQualifiedTemplateName(
+      QualifierLoc.getNestedNameSpecifier(), HasTemplateKeyword,
+      FoundUsingShadow ? TemplateName(FoundUsingShadow) : TemplateName(CTD));
+
+  return true;
+}
+
+static TypeSourceInfo *
+SubstDependentFriendType(Sema &SemaRef, TypeSourceInfo *TSI, SourceLocation Loc,
+                         const DeclarationName &Entity,
+                         const MultiLevelTemplateArgumentList &TemplateArgs) {
+  TemplateSpecializationTypeLoc TSTL =
+      TSI->getTypeLoc().getAs<TemplateSpecializationTypeLoc>();
+  NestedNameSpecifierLoc QualifierLoc =
+      TSTL ? TSTL.getQualifierLoc() : NestedNameSpecifierLoc();
+  if (!TSTL || !QualifierLoc ||
+      !QualifierLoc.getNestedNameSpecifier().isDependent())
+    return SemaRef.SubstType(TSI, TemplateArgs, Loc, Entity);
+
+  TemplateDecl *TD = TSTL.getTypePtr()->getTemplateName().getAsTemplateDecl();
+  if (!isa_and_nonnull<ClassTemplateDecl>(TD))
+    return SemaRef.SubstType(TSI, TemplateArgs, Loc, Entity);
+
+  QualifierLoc =
+      SemaRef.SubstNestedNameSpecifierLoc(QualifierLoc, TemplateArgs);
+  if (!QualifierLoc)
+    return nullptr;
+
+  TemplateName Template;
+  if (!LookupQualifiedFriendType(
+          SemaRef, QualifierLoc, TD->getDeclName(), TSTL.getTemplateNameLoc(),
+          TSTL.getTemplateKeywordLoc().isValid(), Template))
+    return SemaRef.SubstType(TSI, TemplateArgs, Loc, Entity);
+
+  SmallVector<TemplateArgumentLoc, 4> WrittenArgs;
+  for (unsigned I = 0, N = TSTL.getNumArgs(); I != N; ++I)
+    WrittenArgs.push_back(TSTL.getArgLoc(I));
+
+  TemplateArgumentListInfo InstArgs(TSTL.getLAngleLoc(), TSTL.getRAngleLoc());
+  if (SemaRef.SubstTemplateArguments(WrittenArgs, TemplateArgs, InstArgs))
+    return nullptr;
+
+  QualType InstTy =
+      SemaRef.CheckTemplateIdType(TSTL.getTypePtr()->getKeyword(), Template,
+                                  TSTL.getTemplateNameLoc(), InstArgs,
+                                  /*Scope=*/nullptr,
+                                  /*ForNestedNameSpecifier=*/false);
+  if (InstTy.isNull())
+    return nullptr;
+
+  TypeLocBuilder TLB;
+  TLB.push<TemplateSpecializationTypeLoc>(InstTy).set(
+      TSTL.getElaboratedKeywordLoc(), QualifierLoc,
+      TSTL.getTemplateKeywordLoc(), TSTL.getTemplateNameLoc(), InstArgs);
+  return TLB.getTypeSourceInfo(SemaRef.Context, InstTy);
+}
+
+template <typename FriendTy>
+bool TemplateDeclInstantiator::InstantiateFriendPackExpansion(
+    FriendTy *D, TypeSourceInfo *TSI, ArrayRef<TemplateParameterList *> TPL) {
+  SmallVector<UnexpandedParameterPack, 2> Unexpanded;
+  SemaRef.collectUnexpandedParameterPacks(TSI->getTypeLoc(), Unexpanded);
+  assert(!Unexpanded.empty() && "Pack expansion without packs");
+
+  bool ShouldExpand = true;
+  bool RetainExpansion = false;
+  UnsignedOrNone NumExpansions = std::nullopt;
+  if (SemaRef.CheckParameterPacksForExpansion(
+          D->getEllipsisLoc(), D->getSourceRange(), Unexpanded, TemplateArgs,
+          /*FailOnPackProducingTemplates=*/true, ShouldExpand, RetainExpansion,
+          NumExpansions))
+    return true;
+
+  assert(!RetainExpansion &&
+         "should never retain an expansion for a friend declaration");
+
+  if (!ShouldExpand)
+    return false;
+
+  for (unsigned I = 0; I != *NumExpansions; I++) {
+    Sema::ArgPackSubstIndexRAII SubstIndex(SemaRef, I);
+    SmallVector<TemplateParameterList *, 1> InstTPL;
+    if (SubstTemplateParameterLists(TPL, InstTPL))
+      return true;
+
+    TypeSourceInfo *InstTy = SemaRef.SubstType(
+        TSI, TemplateArgs, D->getEllipsisLoc(), DeclarationName());
+    if (!InstTy)
+      return true;
+
+    FriendDecl *FD;
+    if (isa<FriendTemplateDecl>(D))
+      FD = FriendTemplateDecl::Create(SemaRef.Context, Owner, D->getLocation(),
+                                      InstTy, D->getFriendLoc(), InstTPL);
+    else {
+      assert(InstTPL.empty() && "unexpected template parameter lists");
+      FD = FriendDecl::Create(SemaRef.Context, Owner, D->getLocation(), InstTy,
+                              D->getFriendLoc());
     }
+
+    FD->setAccess(AS_public);
+    Owner->addDecl(FD);
+  }
+
+  return true;
+}
+
+Decl *TemplateDeclInstantiator::VisitFriendDecl(FriendDecl *D) {
+  if (TypeSourceInfo *Ty = D->getFriendType()) {
+    if (D->isPackExpansion() && InstantiateFriendPackExpansion(D, Ty))
+      return nullptr;
+
+    TypeSourceInfo *InstTy = SubstDependentFriendType(
+        SemaRef, Ty, D->getLocation(), DeclarationName(), TemplateArgs);
     if (!InstTy)
       return nullptr;
 
     FriendDecl *FD = FriendDecl::Create(
         SemaRef.Context, Owner, D->getLocation(), InstTy, D->getFriendLoc());
     FD->setAccess(AS_public);
-    FD->setUnsupportedFriend(D->isUnsupportedFriend());
     Owner->addDecl(FD);
     return FD;
   }
@@ -2070,7 +2159,6 @@ Decl *TemplateDeclInstantiator::VisitFriendDecl(FriendDecl *D) {
     FriendDecl::Create(SemaRef.Context, Owner, D->getLocation(),
                        cast<NamedDecl>(NewND), D->getFriendLoc());
   FD->setAccess(AS_public);
-  FD->setUnsupportedFriend(D->isUnsupportedFriend());
   Owner->addDecl(FD);
   return FD;
 }
@@ -4749,12 +4837,54 @@ Decl *TemplateDeclInstantiator::VisitObjCAtDefsFieldDecl(ObjCAtDefsFieldDecl *D)
 }
 
 Decl *TemplateDeclInstantiator::VisitFriendTemplateDecl(FriendTemplateDecl *D) {
-  // FIXME: We need to be able to instantiate FriendTemplateDecls.
-  unsigned DiagID = SemaRef.getDiagnostics().getCustomDiagID(
-                                               DiagnosticsEngine::Error,
-                                               "cannot instantiate %0 yet");
-  SemaRef.Diag(D->getLocation(), DiagID)
-    << D->getDeclKindName();
+  ArrayRef<TemplateParameterList *> TPLists =
+      D->getFriendTypeTemplateParameterLists();
+
+  Decl *FTD = nullptr;
+  if (TypeSourceInfo *FT = D->getFriendType()) {
+    if (D->isPackExpansion() && InstantiateFriendPackExpansion(D, FT, TPLists))
+      return nullptr;
+
+    SmallVector<TemplateParameterList *, 1> TPL;
+    if (SubstTemplateParameterLists(TPLists, TPL))
+      return nullptr;
+
+    TemplateName Template;
+    if (auto DNT = FT->getTypeLoc().getAs<DependentNameTypeLoc>()) {
+      NestedNameSpecifierLoc QualifierLoc = SemaRef.SubstNestedNameSpecifierLoc(
+          DNT.getQualifierLoc(), TemplateArgs);
+      LookupQualifiedFriendType(SemaRef, QualifierLoc,
+                                DNT.getTypePtr()->getIdentifier(),
+                                DNT.getNameLoc(),
+                                /*HasTemplateKeyword=*/false, Template);
+    }
+
+    if (Template.isNull()) {
+      if (TypeSourceInfo *InstTy = SemaRef.SubstType(
+              FT, TemplateArgs, D->getLocation(), DeclarationName())) {
+        FTD =
+            FriendTemplateDecl::Create(SemaRef.Context, Owner, D->getLocation(),
+                                       InstTy, D->getFriendLoc(), TPL);
+      }
+    } else {
+      FTD = FriendTemplateDecl::Create(SemaRef.Context, Owner, D->getLocation(),
+                                       Template, D->getFriendLoc(), TPL);
+    }
+  } else {
+    SmallVector<TemplateParameterList *, 1> TPL;
+    if (SubstTemplateParameterLists(TPLists, TPL))
+      return nullptr;
+
+    if (auto *InstND = cast_or_null<NamedDecl>(SemaRef.FindInstantiatedDecl(
+            D->getLocation(), D->getFriendDecl(), TemplateArgs)))
+      FTD = FriendTemplateDecl::Create(SemaRef.Context, Owner, D->getLocation(),
+                                       InstND, D->getFriendLoc(), TPL);
+  }
+
+  if (FTD) {
+    FTD->setAccess(AS_public);
+    Owner->addDecl(FTD);
+  }
 
   return nullptr;
 }
@@ -4899,6 +5029,33 @@ TemplateDeclInstantiator::SubstTemplateParams(TemplateParameterList *L) {
                                     L->getLAngleLoc(), Params,
                                     L->getRAngleLoc(), InstRequiresClause);
   return InstL;
+}
+
+bool TemplateDeclInstantiator::SubstTemplateParameterLists(
+    ArrayRef<TemplateParameterList *> TPL,
+    SmallVectorImpl<TemplateParameterList *> &InstTPL) {
+  LocalInstantiationScope Scope(SemaRef, /*CombineWithOuterScope=*/true);
+  for (TemplateParameterList *L : TPL) {
+    TemplateParameterList *InstParams = SubstTemplateParams(L);
+    if (!InstParams)
+      return true;
+
+    if (Expr *RequiresClause = L->getRequiresClause()) {
+      ExprResult InstRequiresClause =
+          SemaRef.SubstConstraintExprWithoutSatisfaction(RequiresClause,
+                                                         TemplateArgs);
+      if (!InstRequiresClause.isUsable())
+        return true;
+
+      InstParams = TemplateParameterList::Create(
+          SemaRef.Context, InstParams->getTemplateLoc(),
+          InstParams->getLAngleLoc(), InstParams->asArray(),
+          InstParams->getRAngleLoc(), InstRequiresClause.get());
+    }
+
+    InstTPL.push_back(InstParams);
+  }
+  return false;
 }
 
 TemplateParameterList *
@@ -5214,8 +5371,10 @@ TemplateDeclInstantiator::SubstFunctionType(FunctionDecl *D,
           continue;
         }
 
-        ParmVarDecl *Parm =
-            cast_or_null<ParmVarDecl>(VisitParmVarDecl(OldParam));
+        ParmVarDecl *Parm = SemaRef.SubstParmVarDecl(
+            OldParam, TemplateArgs, /*indexAdjustment=*/0,
+            /*NumExpansions=*/std::nullopt,
+            /*ExpectParameterPack=*/false, EvaluateConstraints);
         if (!Parm)
           return nullptr;
         Params.push_back(Parm);

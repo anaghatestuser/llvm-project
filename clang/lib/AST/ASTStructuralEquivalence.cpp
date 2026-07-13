@@ -2290,7 +2290,8 @@ static bool IsStructurallyEquivalent(StructuralEquivalenceContext &Context,
       return false;
   }
 
-  return true;
+  return IsStructurallyEquivalent(Context, Params1->getRequiresClause(),
+                                  Params2->getRequiresClause());
 }
 
 static bool IsStructurallyEquivalent(StructuralEquivalenceContext &Context,
@@ -2439,6 +2440,48 @@ static bool IsStructurallyEquivalent(StructuralEquivalenceContext &Context,
     return IsStructurallyEquivalent(Context, D1->getFriendDecl(),
                                     D2->getFriendDecl());
   return false;
+}
+
+static bool IsStructurallyEquivalent(StructuralEquivalenceContext &Context,
+                                     FriendTemplateDecl *FTD1,
+                                     FriendTemplateDecl *FTD2) {
+  if (FTD1->isPackExpansion() != FTD2->isPackExpansion())
+    return false;
+
+  ArrayRef<TemplateParameterList *> TPL1 =
+      FTD1->getFriendTypeTemplateParameterLists();
+  ArrayRef<TemplateParameterList *> TPL2 =
+      FTD2->getFriendTypeTemplateParameterLists();
+  bool EquivalentTemplateParameterLists = llvm::equal(
+      TPL1, TPL2,
+      [&Context](TemplateParameterList *LHS, TemplateParameterList *RHS) {
+        return IsStructurallyEquivalent(Context, LHS, RHS);
+      });
+  if (!EquivalentTemplateParameterLists)
+    return false;
+
+  TemplateName TN1 = FTD1->getFriendTemplateName();
+  TemplateName TN2 = FTD2->getFriendTemplateName();
+  if (TN1.isNull() != TN2.isNull())
+    return false;
+
+  if (TN1.isNull()) {
+    if ((FTD1->getFriendType() && FTD2->getFriendDecl()) ||
+        (FTD1->getFriendDecl() && FTD2->getFriendType()))
+      return false;
+
+    if (FTD1->getFriendDecl() && FTD2->getFriendDecl())
+      return IsStructurallyEquivalent(Context, FTD1->getFriendDecl(),
+                                      FTD2->getFriendDecl());
+
+    if (FTD1->getFriendType() && FTD2->getFriendType())
+      return IsStructurallyEquivalent(Context, FTD1->getFriendType()->getType(),
+                                      FTD2->getFriendType()->getType());
+
+    return false;
+  }
+
+  return IsStructurallyEquivalent(Context, TN1, TN2);
 }
 
 static bool IsStructurallyEquivalent(StructuralEquivalenceContext &Context,
