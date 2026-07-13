@@ -2411,6 +2411,11 @@ def : GCNPat <
 foreach fp16vt = [f16, bf16] in {
 let True16Predicate = NotUseRealTrue16Insts in {
 def : GCNPat <
+  (fcopysign (fp16vt fpimm_zero), (fneg fp16vt:$src1)),
+  (V_BFI_B32_e64 $src1, (i32 0), (S_MOV_B32 (i32 0x00008000)))
+>;
+
+def : GCNPat <
   (fcopysign fp16vt:$src0, fp16vt:$src1),
   (V_BFI_B32_e64 (S_MOV_B32 (i32 0x00007fff)), $src0, $src1)
 >;
@@ -2476,6 +2481,14 @@ def : GCNPat <
 >;
 }
 let True16Predicate = UseRealTrue16Insts in {
+def : GCNPat <
+  (fcopysign (fp16vt fpimm_zero), (fneg fp16vt:$src1)),
+  (EXTRACT_SUBREG (V_BFI_B32_e64 (REG_SEQUENCE VGPR_32, $src1, lo16, (i16 (IMPLICIT_DEF)), hi16),
+                                 (i32 0),
+                                 (S_MOV_B32 (i32 0x00008000))),
+                  lo16)
+>;
+
 def : GCNPat <
   (fcopysign fp16vt:$src0, fp16vt:$src1),
   (EXTRACT_SUBREG (V_BFI_B32_e64 (S_MOV_B32 (i32 0x00007fff)),
@@ -2936,6 +2949,11 @@ def : AMDGPUPat <
 def : AMDGPUPat <
   (UniformBinFrag<fcopysign> (f32 fpimm_pos_zero), (f32 SReg_32:$src1)),
   (S_AND_B32 (S_MOV_B32 (i32 0x80000000)), $src1)
+>;
+
+def : AMDGPUPat <
+  (fcopysign (f32 fpimm_zero), (fneg f32:$src1)),
+  (V_BFI_B32_e64 $src1, (i32 0), (S_MOV_B32 (i32 0x80000000)))
 >;
 
 def : AMDGPUPat <

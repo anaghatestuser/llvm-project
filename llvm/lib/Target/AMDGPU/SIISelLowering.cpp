@@ -14302,19 +14302,28 @@ SDValue SITargetLowering::performFCopySignCombine(SDNode *N,
   //   fcopysign f64:x, (extract_vector_elt (bitcast f64:y to v2f32), 1)
   // TODO: In some cases it might make sense to go all the way to f16.
 
-  EVT F32VT = MagVT.isVector()
-                  ? EVT::getVectorVT(*DAG.getContext(), MVT::f32, 2 * NumElts)
-                  : MVT::v2f32;
-
-  SDValue SignAsVector = DAG.getNode(ISD::BITCAST, DL, F32VT, SignOp);
-
   SmallVector<SDValue, 8> F32Signs;
-  for (unsigned I = 0; I != NumElts; ++I) {
-    // Take sign from odd elements of cast vector
-    SDValue SignAsF32 =
-        DAG.getNode(ISD::EXTRACT_VECTOR_ELT, DL, MVT::f32, SignAsVector,
-                    DAG.getConstant(2 * I + 1, DL, MVT::i32));
-    F32Signs.push_back(SignAsF32);
+
+  if (SignOp.getOpcode() == ISD::FNEG &&
+      SignOp.getOperand(0).getValueType() == MVT::f64 && NumElts == 1) {
+    SDValue X = SignOp.getOperand(0);
+    SDValue XHi = DAG.getNode(ISD::EXTRACT_VECTOR_ELT, DL, MVT::f32,
+                              DAG.getBitcast(MVT::v2f32, X),
+                              DAG.getConstant(1, DL, MVT::i32));
+    F32Signs.push_back(DAG.getNode(ISD::FNEG, DL, MVT::f32, XHi));
+  } else {
+    EVT F32VT = MagVT.isVector()
+                    ? EVT::getVectorVT(*DAG.getContext(), MVT::f32, 2 * NumElts)
+                    : MVT::v2f32;
+
+    SDValue SignAsVector = DAG.getNode(ISD::BITCAST, DL, F32VT, SignOp);
+
+    for (unsigned I = 0; I != NumElts; ++I) {
+      SDValue SignAsF32 =
+          DAG.getNode(ISD::EXTRACT_VECTOR_ELT, DL, MVT::f32, SignAsVector,
+                      DAG.getConstant(2 * I + 1, DL, MVT::i32));
+      F32Signs.push_back(SignAsF32);
+    }
   }
 
   SDValue NewSign =
