@@ -1592,8 +1592,9 @@ void PPCFrameLowering::emitEpilogue(MachineFunction &MF,
                                                 : PPC::ADD4 );
   const MCInstrDesc& LoadWordInst = TII.get( isPPC64 ? PPC::LWZ8
                                                      : PPC::LWZ);
-  const MCInstrDesc& MoveToCRInst = TII.get( isPPC64 ? PPC::MTOCRF8
-                                                     : PPC::MTOCRF);
+  const MCInstrDesc &MoveToCRInst = TII.get(isPPC64 ? PPC::MTCRF8 : PPC::MTCRF);
+  const MCInstrDesc &MoveToSingleCRInst =
+      TII.get(isPPC64 ? PPC::MTOCRF8 : PPC::MTOCRF);
   const MCInstrDesc &HashChk =
       TII.get(isPPC64 ? (HasPrivileged ? PPC::HASHCHKP8 : PPC::HASHCHK8)
                       : (HasPrivileged ? PPC::HASHCHKP : PPC::HASHCHK));
@@ -1768,6 +1769,22 @@ void PPCFrameLowering::emitEpilogue(MachineFunction &MF,
     }
   }
   assert(RBReg != ScratchReg && "Should have avoided ScratchReg");
+
+  auto BuildMoveToCR = [&]() {
+    assert(!Subtarget.is32BitELFABI() && "Non 32 Bit ELF ABI only.");
+    if (MustSaveCRs.size() == 1) {
+      // In Non 32 Bit ELF ABI, we are not required to restore all CR fields.
+      // If only one CR field was clobbered, use mtocrf to selectively
+      // restore just that field.
+      BuildMI(MBB, MBBI, dl, MoveToSingleCRInst, MustSaveCRs[0])
+          .addReg(TempReg, getKillRegState(true));
+    } else {
+      BuildMI(MBB, MBBI, dl, MoveToCRInst)
+          .addImm(255)
+          .addReg(TempReg, getKillRegState(true));
+    }
+  };
+
   // If there is no red zone, ScratchReg may be needed for holding a useful
   // value (although not the base register). Make sure it is not overwritten
   // too early.
@@ -1781,9 +1798,7 @@ void PPCFrameLowering::emitEpilogue(MachineFunction &MF,
     BuildMI(MBB, MBBI, dl, LoadWordInst, TempReg)
       .addImm(CRSaveOffset)
       .addReg(SPReg);
-    for (unsigned i = 0, e = MustSaveCRs.size(); i != e; ++i)
-      BuildMI(MBB, MBBI, dl, MoveToCRInst, MustSaveCRs[i])
-        .addReg(TempReg, getKillRegState(i == e-1));
+    BuildMoveToCR();
   }
 
   // Delay restoring of the LR if ScratchReg is needed. This is ok, since
@@ -1857,9 +1872,7 @@ void PPCFrameLowering::emitEpilogue(MachineFunction &MF,
 
   if (MustSaveCR &&
       !(SingleScratchReg && MustSaveLR))
-    for (unsigned i = 0, e = MustSaveCRs.size(); i != e; ++i)
-      BuildMI(MBB, MBBI, dl, MoveToCRInst, MustSaveCRs[i])
-        .addReg(TempReg, getKillRegState(i == e-1));
+    BuildMoveToCR();
 
   if (MustSaveLR) {
     // If ROP protection is required, an extra instruction is added to compute a
@@ -2545,19 +2558,23 @@ static void restoreCRs(bool is31, bool CR2Spilled, bool CR3Spilled,
   MBB.insert(MI,
              addFrameReference(BuildMI(*MF, DL, TII.get(PPC::LWZ), MoveReg),
                                CSI[CSIIndex].getFrameIdx()));
+  // Count how many CR fields need restoring
+  unsigned NumCRs =
+      (CR2Spilled ? 1 : 0) + (CR3Spilled ? 1 : 0) + (CR4Spilled ? 1 : 0);
 
-  unsigned RestoreOp = PPC::MTOCRF;
-  if (CR2Spilled)
-    MBB.insert(MI, BuildMI(*MF, DL, TII.get(RestoreOp), PPC::CR2)
-               .addReg(MoveReg, getKillRegState(!CR3Spilled && !CR4Spilled)));
+  assert(NumCRs >= 1 &&
+         "Requires at least one non-volatile CR field to be restored.");
 
-  if (CR3Spilled)
-    MBB.insert(MI, BuildMI(*MF, DL, TII.get(RestoreOp), PPC::CR3)
-               .addReg(MoveReg, getKillRegState(!CR4Spilled)));
-
-  if (CR4Spilled)
-    MBB.insert(MI, BuildMI(*MF, DL, TII.get(RestoreOp), PPC::CR4)
-               .addReg(MoveReg, getKillRegState(true)));
+  if (NumCRs == 1) {
+    // Use MTOCRF for single field
+    unsigned CRReg = CR2Spilled ? PPC::CR2 : (CR3Spilled ? PPC::CR3 : PPC::CR4);
+    MBB.insert(MI, BuildMI(*MF, DL, TII.get(PPC::MTOCRF), CRReg)
+                       .addReg(MoveReg, getKillRegState(true)));
+  } else {
+    MBB.insert(MI, BuildMI(*MF, DL, TII.get(PPC::MTCRF))
+                       .addImm(255)
+                       .addReg(MoveReg, getKillRegState(true)));
+  }
 }
 
 MachineBasicBlock::iterator PPCFrameLowering::
