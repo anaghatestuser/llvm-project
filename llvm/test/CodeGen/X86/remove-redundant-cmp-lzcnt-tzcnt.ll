@@ -6,15 +6,12 @@ define i32 @remove_redundant_cmp_eq_lzcnt_i32(i32 %0) {
 ; X64-LABEL: remove_redundant_cmp_eq_lzcnt_i32:
 ; X64:       # %bb.0:
 ; X64-NEXT:    lzcntl %edi, %eax
-; X64-NEXT:    cmpl $1, %edi
 ; X64-NEXT:    adcl $0, %eax
 ; X64-NEXT:    retq
 ;
 ; X86-LABEL: remove_redundant_cmp_eq_lzcnt_i32:
 ; X86:       # %bb.0:
-; X86-NEXT:    movl {{[0-9]+}}(%esp), %ecx
-; X86-NEXT:    lzcntl %ecx, %eax
-; X86-NEXT:    cmpl $1, %ecx
+; X86-NEXT:    lzcntl {{[0-9]+}}(%esp), %eax
 ; X86-NEXT:    adcl $0, %eax
 ; X86-NEXT:    retl
   %2 = tail call i32 @llvm.ctlz.i32(i32 %0, i1 false)
@@ -28,15 +25,12 @@ define i16 @remove_redundant_cmp_lzcnt_i16(i16 %0) {
 ; X64-LABEL: remove_redundant_cmp_lzcnt_i16:
 ; X64:       # %bb.0:
 ; X64-NEXT:    lzcntw %di, %ax
-; X64-NEXT:    cmpw $1, %di
 ; X64-NEXT:    adcw $0, %ax
 ; X64-NEXT:    retq
 ;
 ; X86-LABEL: remove_redundant_cmp_lzcnt_i16:
 ; X86:       # %bb.0:
-; X86-NEXT:    movzwl {{[0-9]+}}(%esp), %ecx
-; X86-NEXT:    lzcntw %cx, %ax
-; X86-NEXT:    cmpw $1, %cx
+; X86-NEXT:    lzcntw {{[0-9]+}}(%esp), %ax
 ; X86-NEXT:    adcw $0, %ax
 ; X86-NEXT:    retl
   %2 = tail call i16 @llvm.ctlz.i16(i16 %0, i1 false)
@@ -50,15 +44,12 @@ define i32 @remove_redundant_cmp_ult_lzcnt(i32 %0) {
 ; X64-LABEL: remove_redundant_cmp_ult_lzcnt:
 ; X64:       # %bb.0:
 ; X64-NEXT:    lzcntl %edi, %eax
-; X64-NEXT:    cmpl $1, %edi
 ; X64-NEXT:    adcl $0, %eax
 ; X64-NEXT:    retq
 ;
 ; X86-LABEL: remove_redundant_cmp_ult_lzcnt:
 ; X86:       # %bb.0:
-; X86-NEXT:    movl {{[0-9]+}}(%esp), %ecx
-; X86-NEXT:    lzcntl %ecx, %eax
-; X86-NEXT:    cmpl $1, %ecx
+; X86-NEXT:    lzcntl {{[0-9]+}}(%esp), %eax
 ; X86-NEXT:    adcl $0, %eax
 ; X86-NEXT:    retl
   %2 = tail call i32 @llvm.ctlz.i32(i32 %0, i1 false)
@@ -72,15 +63,12 @@ define i32 @remove_redundant_cmp_uge_lzcnt(i32 %0) {
 ; X64-LABEL: remove_redundant_cmp_uge_lzcnt:
 ; X64:       # %bb.0:
 ; X64-NEXT:    lzcntl %edi, %eax
-; X64-NEXT:    cmpl $1, %edi
 ; X64-NEXT:    sbbl $-1, %eax
 ; X64-NEXT:    retq
 ;
 ; X86-LABEL: remove_redundant_cmp_uge_lzcnt:
 ; X86:       # %bb.0:
-; X86-NEXT:    movl {{[0-9]+}}(%esp), %ecx
-; X86-NEXT:    lzcntl %ecx, %eax
-; X86-NEXT:    cmpl $1, %ecx
+; X86-NEXT:    lzcntl {{[0-9]+}}(%esp), %eax
 ; X86-NEXT:    sbbl $-1, %eax
 ; X86-NEXT:    retl
   %2 = tail call i32 @llvm.ctlz.i32(i32 %0, i1 false)
@@ -137,21 +125,18 @@ define i32 @remove_redundant_cmp_ule_lzcnt(i32 %0) {
 define i32 @remove_redundant_cmp_ne_lzcnt(i32 %0) {
 ; X64-LABEL: remove_redundant_cmp_ne_lzcnt:
 ; X64:       # %bb.0:
-; X64-NEXT:    lzcntl %edi, %ecx
 ; X64-NEXT:    xorl %eax, %eax
-; X64-NEXT:    cmpl $1, %edi
+; X64-NEXT:    lzcntl %edi, %ecx
 ; X64-NEXT:    setne %al
 ; X64-NEXT:    addl %ecx, %eax
 ; X64-NEXT:    retq
 ;
 ; X86-LABEL: remove_redundant_cmp_ne_lzcnt:
 ; X86:       # %bb.0:
-; X86-NEXT:    movl {{[0-9]+}}(%esp), %ecx
-; X86-NEXT:    lzcntl %ecx, %edx
 ; X86-NEXT:    xorl %eax, %eax
-; X86-NEXT:    cmpl $1, %ecx
+; X86-NEXT:    lzcntl {{[0-9]+}}(%esp), %ecx
 ; X86-NEXT:    setne %al
-; X86-NEXT:    addl %edx, %eax
+; X86-NEXT:    addl %ecx, %eax
 ; X86-NEXT:    retl
   %2 = tail call i32 @llvm.ctlz.i32(i32 %0, i1 false)
   %3 = icmp ne i32 %0, 1
@@ -320,15 +305,12 @@ define i32 @remove_redundant_cmp_eq_tzcnt_i32(i32 %0) {
 ; X64-LABEL: remove_redundant_cmp_eq_tzcnt_i32:
 ; X64:       # %bb.0:
 ; X64-NEXT:    tzcntl %edi, %eax
-; X64-NEXT:    cmpl $1, %edi
 ; X64-NEXT:    adcl $0, %eax
 ; X64-NEXT:    retq
 ;
 ; X86-LABEL: remove_redundant_cmp_eq_tzcnt_i32:
 ; X86:       # %bb.0:
-; X86-NEXT:    movl {{[0-9]+}}(%esp), %ecx
-; X86-NEXT:    tzcntl %ecx, %eax
-; X86-NEXT:    cmpl $1, %ecx
+; X86-NEXT:    tzcntl {{[0-9]+}}(%esp), %eax
 ; X86-NEXT:    adcl $0, %eax
 ; X86-NEXT:    retl
   %2 = tail call i32 @llvm.cttz.i32(i32 %0, i1 false)
@@ -422,15 +404,12 @@ define i32 @remove_redundant_cmp_ult_tzcnt(i32 %0) {
 ; X64-LABEL: remove_redundant_cmp_ult_tzcnt:
 ; X64:       # %bb.0:
 ; X64-NEXT:    tzcntl %edi, %eax
-; X64-NEXT:    cmpl $1, %edi
 ; X64-NEXT:    adcl $0, %eax
 ; X64-NEXT:    retq
 ;
 ; X86-LABEL: remove_redundant_cmp_ult_tzcnt:
 ; X86:       # %bb.0:
-; X86-NEXT:    movl {{[0-9]+}}(%esp), %ecx
-; X86-NEXT:    tzcntl %ecx, %eax
-; X86-NEXT:    cmpl $1, %ecx
+; X86-NEXT:    tzcntl {{[0-9]+}}(%esp), %eax
 ; X86-NEXT:    adcl $0, %eax
 ; X86-NEXT:    retl
   %2 = tail call i32 @llvm.cttz.i32(i32 %0, i1 false)
