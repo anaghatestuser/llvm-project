@@ -15801,17 +15801,9 @@ bool SITargetLowering::isCanonicalized(SelectionDAG &DAG, SDValue Op,
   case ISD::FLDEXP:
   case AMDGPUISD::FMUL_LEGACY:
   case AMDGPUISD::FMAD_FTZ:
-  case AMDGPUISD::RCP:
-  case AMDGPUISD::RSQ:
-  case AMDGPUISD::RSQ_CLAMP:
-  case AMDGPUISD::RCP_LEGACY:
-  case AMDGPUISD::RCP_IFLAG:
-  case AMDGPUISD::LOG:
-  case AMDGPUISD::EXP:
   case AMDGPUISD::DIV_SCALE:
   case AMDGPUISD::DIV_FMAS:
   case AMDGPUISD::DIV_FIXUP:
-  case AMDGPUISD::FRACT:
   case AMDGPUISD::CVT_PKRTZ_F16_F32:
   case AMDGPUISD::CVT_F32_UBYTE0:
   case AMDGPUISD::CVT_F32_UBYTE1:
@@ -15821,6 +15813,16 @@ bool SITargetLowering::isCanonicalized(SelectionDAG &DAG, SDValue Op,
   case AMDGPUISD::SIN_HW:
   case AMDGPUISD::COS_HW:
     return true;
+  case AMDGPUISD::RCP:
+  case AMDGPUISD::RSQ:
+  case AMDGPUISD::RSQ_CLAMP:
+  case AMDGPUISD::RCP_LEGACY:
+  case AMDGPUISD::RCP_IFLAG:
+  case AMDGPUISD::LOG:
+  case AMDGPUISD::EXP:
+  case AMDGPUISD::FRACT:
+    // These propagate NaN payload unchanged, so canonical only if input is.
+    return isCanonicalized(DAG, Op.getOperand(0), MaxDepth - 1);
 
   // It can/will be lowered or combined as a bit operation.
   // Need to check their input recursively to handle.
@@ -15932,19 +15934,22 @@ bool SITargetLowering::isCanonicalized(SelectionDAG &DAG, SDValue Op,
     switch (IntrinsicID) {
     case Intrinsic::amdgcn_cvt_pkrtz:
     case Intrinsic::amdgcn_cubeid:
-    case Intrinsic::amdgcn_frexp_mant:
     case Intrinsic::amdgcn_fdot2:
+    case Intrinsic::amdgcn_trig_preop:
+    case Intrinsic::amdgcn_tanh:
+      return true;
+    case Intrinsic::amdgcn_frexp_mant:
     case Intrinsic::amdgcn_rcp:
     case Intrinsic::amdgcn_rsq:
     case Intrinsic::amdgcn_rsq_clamp:
     case Intrinsic::amdgcn_rcp_legacy:
     case Intrinsic::amdgcn_rsq_legacy:
-    case Intrinsic::amdgcn_trig_preop:
-    case Intrinsic::amdgcn_tanh:
     case Intrinsic::amdgcn_log:
     case Intrinsic::amdgcn_exp2:
     case Intrinsic::amdgcn_sqrt:
-      return true;
+      // These propagate NaN payload unchanged (sNaN in -> sNaN out), so they
+      // are canonical only if their input is already canonical.
+      return isCanonicalized(DAG, Op.getOperand(1), MaxDepth - 1);
     default:
       break;
     }
