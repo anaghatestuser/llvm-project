@@ -862,6 +862,7 @@ template <> struct MappingTraits<FormatStyle::SortIncludesOptions> {
     IO.mapOptional("Enabled", Value.Enabled);
     IO.mapOptional("IgnoreCase", Value.IgnoreCase);
     IO.mapOptional("IgnoreExtension", Value.IgnoreExtension);
+    IO.mapOptional("FilesBeforeFolders", Value.FilesBeforeFolders);
   }
 };
 
@@ -1994,7 +1995,8 @@ FormatStyle getLLVMStyle(FormatStyle::LanguageKind Language) {
   LLVMStyle.ShortNamespaceLines = 1;
   LLVMStyle.SkipMacroDefinitionBody = false;
   LLVMStyle.SortIncludes = {/*Enabled=*/true, /*IgnoreCase=*/false,
-                            /*IgnoreExtension=*/false};
+                            /*IgnoreExtension=*/false,
+                            /*FilesBeforeFolders=*/false};
   LLVMStyle.SortJavaStaticImport = FormatStyle::SJSIO_Before;
   LLVMStyle.SortUsingDeclarations = FormatStyle::SUD_LexicographicNumeric;
   LLVMStyle.SpaceAfterCStyleCast = false;
@@ -3608,6 +3610,66 @@ std::string replaceCRLF(const std::string &Code) {
   return NewCode;
 }
 
+// Comparator that implements "files before folders" ordering at each directory
+// level, recursively. Files in a directory are listed alphabetically first,
+// then subdirectories (also alphabetically). This recurses into each
+// subdirectory.
+//
+// For example: "a.h", "b.h", "bar/a.h", "bar/b.h", "foo/a.h"
+// rather than: "a.h", "bar/a.h", "bar/b.h", "b.h", "foo/a.h"
+static bool filesBeforeFoldersLess(StringRef LHSFilename, StringRef RHSFilename,
+                                   bool IgnoreCase, bool IgnoreExtension) {
+  // Strip the leading and trailing delimiters (" or </>).
+  StringRef L = LHSFilename.substr(1, LHSFilename.size() - 2);
+  StringRef R = RHSFilename.substr(1, RHSFilename.size() - 2);
+
+  while (true) {
+    auto [LHead, LTail] = L.split('/');
+    auto [RHead, RTail] = R.split('/');
+
+    bool LIsFile = LTail.empty();
+    bool RIsFile = RTail.empty();
+
+    // A file at this level sorts before a subdirectory at this level.
+    if (LIsFile != RIsFile)
+      return LIsFile;
+
+    if (LIsFile) {
+      // Both are leaf filenames — compare them, optionally stripping
+      // extensions.
+      if (IgnoreExtension) {
+        StringRef LStem = LHead.rsplit('.').first;
+        StringRef RStem = RHead.rsplit('.').first;
+        // rsplit returns {original, ""} when no separator is found, so an
+        // extension-free name keeps its full value as the stem.
+        int StemCmp = IgnoreCase ? LStem.compare_insensitive(RStem)
+                                 : LStem.compare(RStem);
+        if (StemCmp != 0)
+          return StemCmp < 0;
+        // Stems are equal; use the full filename (including extension) as the
+        // tiebreaker, consistent with the non-FilesBeforeFolders
+        // IgnoreExtension behaviour.
+        int FullCmp = IgnoreCase ? LHead.compare_insensitive(RHead)
+                                 : LHead.compare(RHead);
+        return FullCmp < 0;
+      }
+      int Cmp =
+          IgnoreCase ? LHead.compare_insensitive(RHead) : LHead.compare(RHead);
+      return Cmp < 0;
+    }
+
+    // Both are directory components at this level — compare them.
+    int Cmp =
+        IgnoreCase ? LHead.compare_insensitive(RHead) : LHead.compare(RHead);
+    if (Cmp != 0)
+      return Cmp < 0;
+
+    // Components are equal; descend into the next path level.
+    L = LTail;
+    R = RTail;
+  }
+}
+
 // Sorts and deduplicate a block of includes given by 'Includes' alphabetically
 // adding the necessary replacement to 'Replaces'. 'Includes' must be in strict
 // source order.
@@ -3631,27 +3693,37 @@ static void sortCppIncludes(const FormatStyle &Style,
       llvm::to_vector<16>(llvm::seq<unsigned>(0, Includes.size()));
 
   if (Style.SortIncludes.Enabled) {
-    stable_sort(Indices, [&](unsigned LHSI, unsigned RHSI) {
-      SmallString<128> LHSStem, RHSStem;
-      if (Style.SortIncludes.IgnoreExtension) {
-        LHSStem = Includes[LHSI].Filename;
-        RHSStem = Includes[RHSI].Filename;
-        llvm::sys::path::replace_extension(LHSStem, "");
-        llvm::sys::path::replace_extension(RHSStem, "");
-      }
-      std::string LHSStemLower, RHSStemLower;
-      std::string LHSFilenameLower, RHSFilenameLower;
-      if (Style.SortIncludes.IgnoreCase) {
-        LHSStemLower = LHSStem.str().lower();
-        RHSStemLower = RHSStem.str().lower();
-        LHSFilenameLower = Includes[LHSI].Filename.lower();
-        RHSFilenameLower = Includes[RHSI].Filename.lower();
-      }
-      return std::tie(Includes[LHSI].Priority, LHSStemLower, LHSStem,
-                      LHSFilenameLower, Includes[LHSI].Filename) <
-             std::tie(Includes[RHSI].Priority, RHSStemLower, RHSStem,
-                      RHSFilenameLower, Includes[RHSI].Filename);
-    });
+    if (Style.SortIncludes.FilesBeforeFolders) {
+      stable_sort(Indices, [&](unsigned LHSI, unsigned RHSI) {
+        if (Includes[LHSI].Priority != Includes[RHSI].Priority)
+          return Includes[LHSI].Priority < Includes[RHSI].Priority;
+        return filesBeforeFoldersLess(
+            Includes[LHSI].Filename, Includes[RHSI].Filename,
+            Style.SortIncludes.IgnoreCase, Style.SortIncludes.IgnoreExtension);
+      });
+    } else {
+      stable_sort(Indices, [&](unsigned LHSI, unsigned RHSI) {
+        SmallString<128> LHSStem, RHSStem;
+        if (Style.SortIncludes.IgnoreExtension) {
+          LHSStem = Includes[LHSI].Filename;
+          RHSStem = Includes[RHSI].Filename;
+          llvm::sys::path::replace_extension(LHSStem, "");
+          llvm::sys::path::replace_extension(RHSStem, "");
+        }
+        std::string LHSStemLower, RHSStemLower;
+        std::string LHSFilenameLower, RHSFilenameLower;
+        if (Style.SortIncludes.IgnoreCase) {
+          LHSStemLower = LHSStem.str().lower();
+          RHSStemLower = RHSStem.str().lower();
+          LHSFilenameLower = Includes[LHSI].Filename.lower();
+          RHSFilenameLower = Includes[RHSI].Filename.lower();
+        }
+        return std::tie(Includes[LHSI].Priority, LHSStemLower, LHSStem,
+                        LHSFilenameLower, Includes[LHSI].Filename) <
+               std::tie(Includes[RHSI].Priority, RHSStemLower, RHSStem,
+                        RHSFilenameLower, Includes[RHSI].Filename);
+      });
+    }
   }
 
   // The index of the include on which the cursor will be put after

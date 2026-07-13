@@ -6821,6 +6821,19 @@ the configuration (without a prefix: ``Auto``).
        # include "A.inc"              # include "A.h"
        # include "A-util.h"           # include "A.inc"
 
+  * ``bool FilesBeforeFolders`` When ``true``, sort includes so that files in a directory appear
+    before subdirectories at each level, recursively. Within a level, files and
+    folders are each sorted alphabetically.
+
+    .. code-block:: c++
+
+       true:                          false:
+       #include "a.h"         vs.    #include "a.h"
+       #include "b.h"                #include "bar/b.h"
+       #include "bar/a.h"            #include "bar/a.h"
+       #include "bar/b.h"            #include "b.h"
+       #include "foo/a.h"            #include "foo/a.h"
+
 
 .. _SortJavaStaticImport:
 
