@@ -173,6 +173,8 @@ Code actions
 - A new tweak "Create function body out-of-line" was added that creates
   an implementation for a function declaration.
 
+- clangd now applies clang-tidy fix-it post-processing before exposing fixes.
+
 Signature help
 ^^^^^^^^^^^^^^
 
