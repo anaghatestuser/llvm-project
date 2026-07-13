@@ -300,6 +300,30 @@ latest release, please see the [Clang Web Site](https://clang.llvm.org) or the
   `__builtin_stdc_memreverse8` / `stdc_memreverse8` (in-place byte
   reversal of a byte array) and `stdc_memreverse8u{8,16,32,64}` (byte-swap
   of an exact-width unsigned integer value, usable in constant expressions).
+- Clang now supports C2y's new syntax for ``if`` and ``switch`` statements with
+  initializer and condition variables, as specified in
+  [N3356](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3356.htm)_. For
+  example:
+
+```c
+  if (bool x = true; x) {
+    // ...
+  }
+
+  if (bool x = true) {
+    // ...
+  }
+
+  // attribute list on declarations are also supported
+  switch ([[maybe_unused]] int x = 1) {
+  default:
+    // ...
+  }
+
+  if (bool x [[maybe_unused]] = true; x) {
+    // ...
+  }
+```
 
 #### C23 Feature Support
 
