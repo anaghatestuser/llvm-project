@@ -30,6 +30,7 @@
 #include "clang/Basic/TargetInfo.h"
 #include "clang/Lex/HeaderSearch.h"
 #include "clang/Lex/HeaderSearchOptions.h"
+#include "clang/Lex/Lexer.h"
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Sema/CXXFieldCollector.h"
 #include "clang/Sema/EnterExpressionEvaluationContext.h"
@@ -3081,4 +3082,25 @@ Attr *Sema::CreateAnnotationAttr(const ParsedAttr &AL) {
   }
 
   return CreateAnnotationAttr(AL, Str, Args);
+}
+
+// The argument-clause text captured by the parser for an unknown attribute.
+// Interning it (UnknownAttr/UnknownTypeAttr use a StringArgument) makes the
+// retained attribute self-contained: unlike a SourceRange, interned text can be
+// cloned for template instantiation, serialized, and created implicitly, and it
+// prints without a SourceManager.
+static StringRef unknownAttrArgsText(Sema &S, const ParsedAttr &AL) {
+  SourceRange R = AL.getUnknownAttrArgsRange();
+  if (!R.isValid())
+    return StringRef();
+  return Lexer::getSourceText(CharSourceRange::getTokenRange(R),
+                              S.getSourceManager(), S.getLangOpts());
+}
+
+Attr *Sema::CreateUnknownAttr(const ParsedAttr &AL) {
+  return UnknownAttr::Create(Context, unknownAttrArgsText(*this, AL), AL);
+}
+
+Attr *Sema::CreateUnknownTypeAttr(const ParsedAttr &AL) {
+  return UnknownTypeAttr::Create(Context, unknownAttrArgsText(*this, AL), AL);
 }
