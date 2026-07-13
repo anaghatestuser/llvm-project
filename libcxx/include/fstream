@@ -256,7 +256,12 @@ public:
 
   // 27.9.1.4 Members:
   [[__nodiscard__]] _LIBCPP_HIDE_FROM_ABI bool is_open() const;
-  basic_filebuf* open(const char* __s, ios_base::openmode __mode);
+  basic_filebuf* open(const char* __s, ios_base::openmode __mode)
+#    if defined(_AIX)
+      _LIBCPP_DIAGNOSE_WARNING(__mode& ios_base::noreplace,
+                               "fstream::open() with noreplace is not supported on AIX; open() will return failure")
+#    endif
+          ;
 #    if _LIBCPP_HAS_OPEN_WITH_WCHAR
   basic_filebuf* open(const wchar_t* __s, ios_base::openmode __mode);
 #    endif
@@ -664,6 +669,9 @@ const char* basic_filebuf<_CharT, _Traits>::__make_mdstring(ios_base::openmode _
   case ios_base::in | ios_base::app | ios_base::binary:
     return "a+b" _LIBCPP_FOPEN_CLOEXEC_MODE;
 #    if _LIBCPP_STD_VER >= 23
+// AIX fopen() does not support the 'x' (noreplace) mode suffix; these cases fall through to
+// default (return nullptr), which is conformant per C23 7.21.5.3p5 (fail if atomic check-and-create is unsupported).
+#      if !defined(_AIX)
   case ios_base::out | ios_base::noreplace:
   case ios_base::out | ios_base::trunc | ios_base::noreplace:
     return "wx" _LIBCPP_FOPEN_CLOEXEC_MODE;
@@ -674,7 +682,8 @@ const char* basic_filebuf<_CharT, _Traits>::__make_mdstring(ios_base::openmode _
     return "wbx" _LIBCPP_FOPEN_CLOEXEC_MODE;
   case ios_base::in | ios_base::out | ios_base::trunc | ios_base::binary | ios_base::noreplace:
     return "w+bx" _LIBCPP_FOPEN_CLOEXEC_MODE;
-#    endif // _LIBCPP_STD_VER >= 23
+#      endif // !defined(_AIX)
+#    endif   // _LIBCPP_STD_VER >= 23
   default:
     return nullptr;
   }
@@ -1206,7 +1215,12 @@ public:
   }
 #    endif
   [[__nodiscard__]] _LIBCPP_HIDE_FROM_ABI bool is_open() const;
-  void open(const char* __s, ios_base::openmode __mode = ios_base::in);
+  void open(const char* __s, ios_base::openmode __mode = ios_base::in)
+#    if defined(_AIX)
+      _LIBCPP_DIAGNOSE_WARNING(__mode& ios_base::noreplace,
+                               "fstream::open() with noreplace is not supported on AIX; open() will return failure")
+#    endif
+          ;
 #    if _LIBCPP_HAS_OPEN_WITH_WCHAR
   void open(const wchar_t* __s, ios_base::openmode __mode = ios_base::in);
 #    endif
@@ -1364,7 +1378,12 @@ public:
   }
 #    endif
   [[__nodiscard__]] _LIBCPP_HIDE_FROM_ABI bool is_open() const;
-  void open(const char* __s, ios_base::openmode __mode = ios_base::out);
+  void open(const char* __s, ios_base::openmode __mode = ios_base::out)
+#    if defined(_AIX)
+      _LIBCPP_DIAGNOSE_WARNING(__mode& ios_base::noreplace,
+                               "fstream::open() with noreplace is not supported on AIX; open() will return failure")
+#    endif
+          ;
 #    if _LIBCPP_HAS_OPEN_WITH_WCHAR
   void open(const wchar_t* __s, ios_base::openmode __mode = ios_base::out);
 #    endif
@@ -1528,7 +1547,12 @@ public:
   }
 #    endif
   [[__nodiscard__]] _LIBCPP_HIDE_FROM_ABI bool is_open() const;
-  _LIBCPP_HIDE_FROM_ABI void open(const char* __s, ios_base::openmode __mode = ios_base::in | ios_base::out);
+  _LIBCPP_HIDE_FROM_ABI void open(const char* __s, ios_base::openmode __mode = ios_base::in | ios_base::out)
+#    if defined(_AIX)
+      _LIBCPP_DIAGNOSE_WARNING(__mode& ios_base::noreplace,
+                               "fstream::open() with noreplace is not supported on AIX; open() will return failure")
+#    endif
+          ;
 #    if _LIBCPP_HAS_OPEN_WITH_WCHAR
   void open(const wchar_t* __s, ios_base::openmode __mode = ios_base::in | ios_base::out);
 #    endif
