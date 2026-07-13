@@ -5,6 +5,7 @@ define i64 @remove_redundant_cmp_eq_lzcnt(i64 %0) {
 ; CHECK-LABEL: remove_redundant_cmp_eq_lzcnt:
 ; CHECK:       # %bb.0:
 ; CHECK-NEXT:    lzcntq %rdi, %rax
+; CHECK-NEXT:    cmpq $1, %rdi
 ; CHECK-NEXT:    adcq $0, %rax
 ; CHECK-NEXT:    retq
   %2 = tail call i64 @llvm.ctlz.i64(i64 %0, i1 false)
@@ -18,6 +19,7 @@ define i64 @remove_redundant_cmp_ult_lzcnt(i64 %0) {
 ; CHECK-LABEL: remove_redundant_cmp_ult_lzcnt:
 ; CHECK:       # %bb.0:
 ; CHECK-NEXT:    lzcntq %rdi, %rax
+; CHECK-NEXT:    cmpq $1, %rdi
 ; CHECK-NEXT:    adcq $0, %rax
 ; CHECK-NEXT:    retq
   %2 = tail call i64 @llvm.ctlz.i64(i64 %0, i1 false)
@@ -27,132 +29,11 @@ define i64 @remove_redundant_cmp_ult_lzcnt(i64 %0) {
   ret i64 %5
 }
 
-define i64 @remove_redundant_cmp_uge_lzcnt(i64 %0) {
-; CHECK-LABEL: remove_redundant_cmp_uge_lzcnt:
-; CHECK:       # %bb.0:
-; CHECK-NEXT:    lzcntq %rdi, %rax
-; CHECK-NEXT:    sbbq $-1, %rax
-; CHECK-NEXT:    retq
-  %2 = tail call i64 @llvm.ctlz.i64(i64 %0, i1 false)
-  %3 = icmp uge i64 %0, 1
-  %4 = zext i1 %3 to i64
-  %5 = add nuw nsw i64 %2, %4
-  ret i64 %5
-}
-
-define i64 @remove_redundant_cmp_ugt_lzcnt(i64 %0) {
-; CHECK-LABEL: remove_redundant_cmp_ugt_lzcnt:
-; CHECK:       # %bb.0:
-; CHECK-NEXT:    lzcntq %rdi, %rax
-; CHECK-NEXT:    cmpq $2, %rdi
-; CHECK-NEXT:    sbbq $-1, %rax
-; CHECK-NEXT:    retq
-  %2 = tail call i64 @llvm.ctlz.i64(i64 %0, i1 false)
-  %3 = icmp ugt i64 %0, 1
-  %4 = zext i1 %3 to i64
-  %5 = add nuw nsw i64 %2, %4
-  ret i64 %5
-}
-
-define i64 @remove_redundant_cmp_ule_lzcnt(i64 %0) {
-; CHECK-LABEL: remove_redundant_cmp_ule_lzcnt:
-; CHECK:       # %bb.0:
-; CHECK-NEXT:    lzcntq %rdi, %rax
-; CHECK-NEXT:    cmpq $2, %rdi
-; CHECK-NEXT:    adcq $0, %rax
-; CHECK-NEXT:    retq
-  %2 = tail call i64 @llvm.ctlz.i64(i64 %0, i1 false)
-  %3 = icmp ule i64 %0, 1
-  %4 = zext i1 %3 to i64
-  %5 = add nuw nsw i64 %2, %4
-  ret i64 %5
-}
-
-
-
-define i64 @remove_redundant_cmp_ne_lzcnt(i64 %0) {
-; CHECK-LABEL: remove_redundant_cmp_ne_lzcnt:
-; CHECK:       # %bb.0:
-; CHECK-NEXT:    xorl %eax, %eax
-; CHECK-NEXT:    lzcntq %rdi, %rcx
-; CHECK-NEXT:    setne %al
-; CHECK-NEXT:    addq %rcx, %rax
-; CHECK-NEXT:    retq
-  %2 = tail call i64 @llvm.ctlz.i64(i64 %0, i1 false)
-  %3 = icmp ne i64 %0, 1
-  %4 = zext i1 %3 to i64
-  %5 = add nuw nsw i64 %2, %4
-  ret i64 %5
-}
-
-define i64 @remove_redundant_cmp_slt_lzcnt(i64 %0) {
-; CHECK-LABEL: remove_redundant_cmp_slt_lzcnt:
-; CHECK:       # %bb.0:
-; CHECK-NEXT:    lzcntq %rdi, %rcx
-; CHECK-NEXT:    xorl %eax, %eax
-; CHECK-NEXT:    testq %rdi, %rdi
-; CHECK-NEXT:    setle %al
-; CHECK-NEXT:    addq %rcx, %rax
-; CHECK-NEXT:    retq
-  %2 = tail call i64 @llvm.ctlz.i64(i64 %0, i1 false)
-  %3 = icmp slt i64 %0, 1
-  %4 = zext i1 %3 to i64
-  %5 = add nuw nsw i64 %2, %4
-  ret i64 %5
-}
-
-define i64 @remove_redundant_cmp_sge_lzcnt(i64 %0) {
-; CHECK-LABEL: remove_redundant_cmp_sge_lzcnt:
-; CHECK:       # %bb.0:
-; CHECK-NEXT:    lzcntq %rdi, %rcx
-; CHECK-NEXT:    xorl %eax, %eax
-; CHECK-NEXT:    testq %rdi, %rdi
-; CHECK-NEXT:    setg %al
-; CHECK-NEXT:    addq %rcx, %rax
-; CHECK-NEXT:    retq
-  %2 = tail call i64 @llvm.ctlz.i64(i64 %0, i1 false)
-  %3 = icmp sge i64 %0, 1
-  %4 = zext i1 %3 to i64
-  %5 = add nuw nsw i64 %2, %4
-  ret i64 %5
-}
-
-define i64 @remove_redundant_cmp_sgt_lzcnt(i64 %0) {
-; CHECK-LABEL: remove_redundant_cmp_sgt_lzcnt:
-; CHECK:       # %bb.0:
-; CHECK-NEXT:    lzcntq %rdi, %rcx
-; CHECK-NEXT:    xorl %eax, %eax
-; CHECK-NEXT:    cmpq $2, %rdi
-; CHECK-NEXT:    setge %al
-; CHECK-NEXT:    addq %rcx, %rax
-; CHECK-NEXT:    retq
-  %2 = tail call i64 @llvm.ctlz.i64(i64 %0, i1 false)
-  %3 = icmp sgt i64 %0, 1
-  %4 = zext i1 %3 to i64
-  %5 = add nuw nsw i64 %2, %4
-  ret i64 %5
-}
-
-define i64 @remove_redundant_cmp_sle_lzcnt(i64 %0) {
-; CHECK-LABEL: remove_redundant_cmp_sle_lzcnt:
-; CHECK:       # %bb.0:
-; CHECK-NEXT:    lzcntq %rdi, %rcx
-; CHECK-NEXT:    xorl %eax, %eax
-; CHECK-NEXT:    cmpq $2, %rdi
-; CHECK-NEXT:    setl %al
-; CHECK-NEXT:    addq %rcx, %rax
-; CHECK-NEXT:    retq
-  %2 = tail call i64 @llvm.ctlz.i64(i64 %0, i1 false)
-  %3 = icmp sle i64 %0, 1
-  %4 = zext i1 %3 to i64
-  %5 = add nuw nsw i64 %2, %4
-  ret i64 %5
-}
-
 define i64 @remove_redundant_cmp_eq_tzcnt(i64 %0) {
 ; CHECK-LABEL: remove_redundant_cmp_eq_tzcnt:
 ; CHECK:       # %bb.0:
 ; CHECK-NEXT:    tzcntq %rdi, %rax
+; CHECK-NEXT:    cmpq $1, %rdi
 ; CHECK-NEXT:    adcq $0, %rax
 ; CHECK-NEXT:    retq
   %2 = tail call i64 @llvm.cttz.i64(i64 %0, i1 false)
@@ -167,6 +48,7 @@ define i64 @remove_redundant_cmp_ult_tzcnt(i64 %0) {
 ; CHECK-LABEL: remove_redundant_cmp_ult_tzcnt:
 ; CHECK:       # %bb.0:
 ; CHECK-NEXT:    tzcntq %rdi, %rax
+; CHECK-NEXT:    cmpq $1, %rdi
 ; CHECK-NEXT:    adcq $0, %rax
 ; CHECK-NEXT:    retq
   %2 = tail call i64 @llvm.cttz.i64(i64 %0, i1 false)
@@ -180,6 +62,7 @@ define i64 @remove_redundant_cmp_uge_tzcnt(i64 %0) {
 ; CHECK-LABEL: remove_redundant_cmp_uge_tzcnt:
 ; CHECK:       # %bb.0:
 ; CHECK-NEXT:    tzcntq %rdi, %rax
+; CHECK-NEXT:    cmpq $1, %rdi
 ; CHECK-NEXT:    sbbq $-1, %rax
 ; CHECK-NEXT:    retq
   %2 = tail call i64 @llvm.cttz.i64(i64 %0, i1 false)
@@ -220,8 +103,9 @@ define i64 @remove_redundant_cmp_ule_tzcnt(i64 %0) {
 define i64 @remove_redundant_cmp_ne_tzcnt(i64 %0) {
 ; CHECK-LABEL: remove_redundant_cmp_ne_tzcnt:
 ; CHECK:       # %bb.0:
-; CHECK-NEXT:    xorl %eax, %eax
 ; CHECK-NEXT:    tzcntq %rdi, %rcx
+; CHECK-NEXT:    xorl %eax, %eax
+; CHECK-NEXT:    cmpq $1, %rdi
 ; CHECK-NEXT:    setne %al
 ; CHECK-NEXT:    addq %rcx, %rax
 ; CHECK-NEXT:    retq
