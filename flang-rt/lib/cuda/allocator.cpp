@@ -19,7 +19,37 @@
 #include "flang/Runtime/CUDA/common.h"
 #include "flang/Support/Fortran.h"
 
+#include "cuda_runtime.h"
+
 namespace Fortran::runtime::cuda {
+
+bool DeviceContextTornDown() {
+  int device{0};
+  if (cudaGetDevice(&device) != cudaSuccess) {
+    return true;
+  }
+  // Driver API reports primary-context state WITHOUT lazily creating one
+  // (unlike the runtime API); resolve it via cudart to avoid a libcuda link.
+  // Only the current device is checked (single-device assumption).
+  using GetStateFn = int (*)(int, unsigned *, int *);
+  static GetStateFn getState{[]() -> GetStateFn {
+    void *fn{nullptr};
+    if (cudaGetDriverEntryPoint("cuDevicePrimaryCtxGetState", &fn,
+            cudaEnableDefault, nullptr) != cudaSuccess) {
+      return nullptr;
+    }
+    return reinterpret_cast<GetStateFn>(fn);
+  }()};
+  if (!getState) {
+    return false;
+  }
+  unsigned flags{0};
+  int active{0};
+  if (getState(device, &flags, &active) != 0 /*CUDA_SUCCESS*/) {
+    return true;
+  }
+  return active == 0;
+}
 
 struct DeviceAllocation {
   void *ptr;
@@ -141,6 +171,8 @@ void RTDEF(CUFRegisterAllocator)() {
       kUnifiedAllocatorPos, {&CUFAllocUnified, CUFFreeUnified});
 }
 
+bool RTDEF(CUFDeviceIsActive)() { return !DeviceContextTornDown(); }
+
 cudaStream_t RTDECL(CUFGetAssociatedStream)(void *p) {
   int pos = findAllocation(p);
   if (pos >= 0) {
@@ -172,7 +204,11 @@ void *CUFAllocPinned(std::size_t sizeInBytes,
   return p;
 }
 
-void CUFFreePinned(void *p) { cudaFreeHost(p); }
+void CUFFreePinned(void *p) {
+  if (DeviceContextTornDown())
+    return;
+  cudaFreeHost(p);
+}
 
 void *CUFAllocDevice(std::size_t sizeInBytes,
     [[maybe_unused]] std::size_t alignment, std::int64_t *asyncObject) {
@@ -192,6 +228,10 @@ void *CUFAllocDevice(std::size_t sizeInBytes,
   return p;
 }
 
+// No teardown guard here: this is the hot deallocation path (cudaFreeAsync just
+// enqueues). Automatic end-of-scope frees that may run after a user
+// cudaDeviceReset() are guarded in lowering via genDeviceIsActive(); an
+// explicit deallocate after a reset is unsupported.
 void CUFFreeDevice(void *p) {
   CriticalSection critical{lock};
   int pos = findAllocation(p);
@@ -213,7 +253,12 @@ void *CUFAllocManaged(std::size_t sizeInBytes,
   return reinterpret_cast<void *>(p);
 }
 
-void CUFFreeManaged(void *p) { CUDA_REPORT_IF_ERROR(cudaFree(p)); }
+void CUFFreeManaged(void *p) {
+  // Descriptor cleanup runs through here at end of scope; skip after a reset.
+  if (DeviceContextTornDown())
+    return;
+  CUDA_REPORT_IF_ERROR(cudaFree(p));
+}
 
 void *CUFAllocUnified(std::size_t sizeInBytes,
     [[maybe_unused]] std::size_t alignment,

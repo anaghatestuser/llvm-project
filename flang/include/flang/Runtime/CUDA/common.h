@@ -44,4 +44,11 @@ static constexpr unsigned kDeviceToDevice = 2;
     terminator.Crash("'%s' failed with '%s'", #expr, name); \
   }(expr, sourceFile, sourceLine)
 
+namespace Fortran::runtime::cuda {
+/// True when the current device's primary context was torn down (e.g. user
+/// cudaDeviceReset()). Frees must then be skipped: cudaFree() would lazily
+/// recreate a phantom context that also breaks later teardown frees.
+bool DeviceContextTornDown();
+} // namespace Fortran::runtime::cuda
+
 #endif // FORTRAN_RUNTIME_CUDA_COMMON_H_
