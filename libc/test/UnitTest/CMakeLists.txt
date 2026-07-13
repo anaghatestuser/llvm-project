@@ -114,9 +114,12 @@ add_unittest_framework_library(
 add_unittest_framework_library(
   LibcHermeticTestSupport
   SRCS
+    HermeticHeap.cpp
     HermeticTestUtils.cpp
   DEPENDS
     libc.hdr.stdint_proxy
+    libc.src.__support.CPP.new
+    libc.src.__support.sbrk_heap
 )
 
 add_header_library(

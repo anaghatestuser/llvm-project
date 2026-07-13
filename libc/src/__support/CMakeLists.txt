@@ -25,12 +25,10 @@ add_header_library(
     libc.src.__support.math_extras
 )
 
-add_object_library(
+add_header_library(
   freelist
   HDRS
     freelist.h
-  SRCS
-    freelist.cpp
   DEPENDS
     .block
     libc.src.__support.fixedvector
@@ -40,15 +38,14 @@ add_object_library(
     libc.src.__support.CPP.span
 )
 
-add_object_library(
+add_header_library(
   freetrie
   HDRS
     freetrie.h
-  SRCS
-    freetrie.cpp
   DEPENDS
     .block
     .freelist
+    libc.src.__support.math_extras
 )
 
 add_header_library(
@@ -60,10 +57,8 @@ add_header_library(
 )
 
 libc_set_definition(libc_freelist_malloc_size "LIBC_FREELIST_MALLOC_SIZE=${LIBC_CONF_FREELIST_MALLOC_BUFFER_SIZE}")
-add_object_library(
+add_header_library(
   freelist_heap
-  SRCS
-    freelist_heap.cpp
   HDRS
     freelist_heap.h
   COMPILE_OPTIONS
@@ -79,6 +74,23 @@ add_object_library(
     libc.src.__support.CPP.span
     libc.src.__support.libc_assert
     libc.src.string.memory_utils.inline_memcpy
+    libc.src.string.memory_utils.inline_memset
+)
+
+add_header_library(
+  sbrk_heap
+  HDRS
+    sbrk_heap.h
+  DEPENDS
+    .block
+    .freelist_heap
+    libc.include.sys_syscall
+    libc.src.__support.CPP.mutex
+    libc.src.__support.CPP.new
+    libc.src.__support.CPP.span
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.math_extras
+    libc.src.__support.threads.raw_mutex
     libc.src.string.memory_utils.inline_memset
 )
 

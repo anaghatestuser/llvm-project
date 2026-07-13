@@ -58,6 +58,20 @@ endif()
 # TODO: FreeListHeap uses the _end symbol which conflicts with the _end symbol
 # defined by GPU start.cpp files so for now we exclude this test on GPU.
 if(LLVM_LIBC_FULL_BUILD AND NOT LIBC_TARGET_OS_IS_GPU)
+  set(freelist_heap_test_deps
+    libc.src.__support.CPP.span
+    libc.src.__support.freelist_heap
+    libc.src.string.memcmp
+    libc.src.string.memcpy
+    libc.src.string.memory_utils.inline_memset
+  )
+  if(LIBC_TARGET_OS_IS_LINUX)
+    list(APPEND freelist_heap_test_deps
+      libc.hdr.sys_mman_macros
+      libc.src.sys.mman.mmap
+      libc.src.sys.mman.munmap
+    )
+  endif()
   add_libc_test(
     freelist_heap_test
     SUITE
@@ -65,11 +79,19 @@ if(LLVM_LIBC_FULL_BUILD AND NOT LIBC_TARGET_OS_IS_GPU)
     SRCS
       freelist_heap_test.cpp
     DEPENDS
+      ${freelist_heap_test_deps}
+  )
+  add_libc_test(
+    sbrk_heap_test
+    HERMETIC_TEST_ONLY
+    SUITE
+      libc-support-tests
+    SRCS
+      sbrk_heap_test.cpp
+    DEPENDS
       libc.src.__support.CPP.span
-      libc.src.__support.freelist_heap
-      libc.src.string.memcmp
-      libc.src.string.memcpy
-      libc.src.string.memory_utils.inline_memset
+      libc.src.__support.sbrk_heap
+      libc.src.__support.block
   )
 endif()
 

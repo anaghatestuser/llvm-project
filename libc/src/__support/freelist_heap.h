@@ -43,6 +43,8 @@ public:
   constexpr FreeListHeap(span<cpp::byte> region)
       : begin(region.begin()), end(region.end()) {}
 
+  bool adopt(span<cpp::byte> mem);
+
   void *allocate(size_t size);
   void *aligned_allocate(size_t alignment, size_t size);
   // NOTE: All pointers passed to free must come from one of the other
@@ -63,8 +65,6 @@ private:
   }
 
   bool shrink_in_place(BlockRef block, size_t size);
-
-  bool is_valid_ptr(void *ptr) { return ptr >= begin && ptr < end; }
 
   cpp::byte *begin;
   cpp::byte *end;
@@ -87,6 +87,16 @@ LIBC_INLINE void FreeListHeap::init() {
   free_store.set_range({0, cpp::bit_ceil(block.inner_size())});
   free_store.insert(block);
   is_initialized = true;
+}
+
+LIBC_INLINE bool FreeListHeap::adopt(span<cpp::byte> mem) {
+  if (!is_initialized)
+    init();
+  auto result = BlockRef::init(mem);
+  if (!result.has_value())
+    return false;
+  free_store.insert(*result);
+  return true;
 }
 
 LIBC_INLINE void *FreeListHeap::allocate_impl(size_t alignment, size_t size) {
@@ -139,8 +149,6 @@ LIBC_INLINE void FreeListHeap::free(void *ptr) {
     return;
 
   cpp::byte *bytes = static_cast<cpp::byte *>(ptr);
-
-  LIBC_ASSERT(is_valid_ptr(bytes) && "Invalid pointer");
 
   BlockRef block = BlockRef::from_usable_space(bytes);
   LIBC_ASSERT(block.next() && "sentinel last block cannot be freed");
@@ -206,9 +214,6 @@ LIBC_INLINE void *FreeListHeap::realloc(void *ptr, size_t size) {
 
   cpp::byte *bytes = static_cast<cpp::byte *>(ptr);
 
-  if (!is_valid_ptr(bytes))
-    return nullptr;
-
   BlockRef block = BlockRef::from_usable_space(bytes);
   if (!block.used())
     return nullptr;
@@ -239,7 +244,8 @@ LIBC_INLINE void *FreeListHeap::calloc(size_t num, size_t size) {
   return ptr;
 }
 
-extern FreeListHeap *freelist_heap;
+inline LIBC_CONSTINIT FreeListHeap freelist_heap_symbols;
+inline FreeListHeap *freelist_heap = &freelist_heap_symbols;
 
 } // namespace LIBC_NAMESPACE_DECL
 
