@@ -23,7 +23,9 @@
 namespace clang::lifetimes::internal {
 
 // Map from a loan to an expression responsible for moving the borrowed storage.
-using MovedLoansMap = llvm::ImmutableMap<LoanID, const Expr *>;
+using MovedLoansMap =
+    llvm::ImmutableMap<LoanID, const Expr *,
+                       llvm::ImutKeyValueInfo<LoanID, const Expr *>, false>;
 
 class MovedLoansAnalysis {
 public:

@@ -73,7 +73,9 @@ struct LivenessInfo {
   }
 };
 
-using LivenessMap = llvm::ImmutableMap<OriginID, LivenessInfo>;
+using LivenessMap =
+    llvm::ImmutableMap<OriginID, LivenessInfo,
+                       llvm::ImutKeyValueInfo<OriginID, LivenessInfo>, false>;
 
 class LiveOriginsAnalysis {
 public:
