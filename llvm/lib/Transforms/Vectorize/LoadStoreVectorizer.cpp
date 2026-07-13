@@ -96,6 +96,7 @@
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
 #include "llvm/Support/Alignment.h"
+#include "llvm/Support/AtomicOrdering.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/KnownBits.h"
@@ -1291,6 +1292,7 @@ bool Vectorizer::isSafeToMove(
   const APInt &ChainElemOffset = ChainOffsets.at(ChainElem);
   const unsigned ChainElemSize =
       DL.getTypeStoreSize(getLoadStoreType(ChainElem));
+  const MemoryLocation ChainElemLoc = MemoryLocation::get(ChainElem);
 
   for (; BBIt != BBItEnd; ++BBIt) {
     Instruction *I = &*BBIt;
@@ -1298,13 +1300,64 @@ bool Vectorizer::isSafeToMove(
     if (!I->mayReadOrWriteMemory())
       continue;
 
-    // Loads can be reordered with other loads.
-    if (IsLoadChain && isa<LoadInst>(I))
+    // Loads can be reordered with other unordered loads.  Ordered loads are
+    // handled below.
+    if (auto *LI = dyn_cast<LoadInst>(I);
+        IsLoadChain && LI && LI->isUnordered())
       continue;
 
     // Stores can be sunk below invariant loads.
     if (!IsLoadChain && isInvariantLoad(I))
       continue;
+
+    // Atomic ordering is a one-way barrier, and vectorizing moves chain
+    // elements in only one direction: the merged load is emitted at the
+    // chain's first element, hoisting later loads up, and the merged store at
+    // its last, sinking earlier stores down.  Per llvm/docs/Atomics.md, the
+    // hoist is forbidden only by acquire semantics (moving loads *down*
+    // across an acquire operation is fine) and the sink only by release
+    // semantics; seq_cst additionally forbids reordering only against other
+    // seq_cst operations, and chain elements are simple.  So an intervening
+    // atomic whose ordering doesn't constrain our direction of motion limits
+    // us only through ordinary data dependence on the location it accesses,
+    // which getModRefInfo can't see because it treats stronger-than-monotonic
+    // atomics conservatively ("synchronization effects"); check aliasing of
+    // that location directly.  Volatile atomics and fences (which have no
+    // memory location) keep the conservative treatment below.
+    if (I->isAtomic() && !isa<FenceInst>(I) && !I->isVolatile()) {
+      // Acquire semantics attach to the load component of an operation,
+      // release semantics to the store component; a cmpxchg's failure
+      // ordering can be stronger than its success ordering, so take the
+      // merged ordering.
+      AtomicOrdering Ordering;
+      if (auto *CX = dyn_cast<AtomicCmpXchgInst>(I))
+        Ordering = CX->getMergedOrdering();
+      else if (auto *LI = dyn_cast<LoadInst>(I))
+        Ordering = LI->getOrdering();
+      else if (auto *SI = dyn_cast<StoreInst>(I))
+        Ordering = SI->getOrdering();
+      else
+        Ordering = cast<AtomicRMWInst>(I)->getOrdering();
+      bool IsOrderingBarrier =
+          IsLoadChain ? I->hasAtomicLoad() && isAcquireOrStronger(Ordering)
+                      : I->hasAtomicStore() && isReleaseOrStronger(Ordering);
+      if (!IsOrderingBarrier) {
+        // An atomic load only reads its location, and a read can't clobber
+        // our loads.  An RMW or cmpxchg also writes it, which is what matters
+        // for a load chain; any access to a chain store's location matters
+        // for a store chain.
+        if (IsLoadChain && isa<LoadInst>(I))
+          continue;
+        if (BatchAA.isNoAlias(MemoryLocation::get(I), ChainElemLoc))
+          continue;
+        LLVM_DEBUG(dbgs() << "LSV: Atomic aliases chain: " << *I << "\n");
+        return false;
+      }
+      // The ordering forbids moving ChainElem across I.  Fall through to
+      // getModRefInfo, which is conservative about ordered atomics but can
+      // still prove the reordering unobservable (e.g. the chain's underlying
+      // object is never captured).
+    }
 
     // If I is in the chain, we can tell whether it aliases ChainIt by checking
     // what offset ChainIt accesses.  This may be better than AA is able to do.
@@ -1341,7 +1394,7 @@ bool Vectorizer::isSafeToMove(
     }
 
     LLVM_DEBUG(dbgs() << "LSV: Querying AA for " << *I << "\n");
-    ModRefInfo MR = BatchAA.getModRefInfo(I, MemoryLocation::get(ChainElem));
+    ModRefInfo MR = BatchAA.getModRefInfo(I, ChainElemLoc);
     if (IsLoadChain ? isModSet(MR) : isModOrRefSet(MR)) {
       LLVM_DEBUG(dbgs() << "LSV: Found alias in chain:\n"
                         << "  Aliasing instruction:\n"
