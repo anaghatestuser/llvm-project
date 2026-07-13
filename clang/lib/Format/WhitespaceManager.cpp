@@ -1033,8 +1033,21 @@ void WhitespaceManager::alignTrailingComments() {
         Newlines = 0;
       }
     }
-    if (!C.IsTrailingComment)
+    if (!C.IsTrailingComment) {
+      // A non-trailing comment on its own line or a scope-closing token should
+      // break the trailing comment alignment sequence, preventing cross-block
+      // alignment via OverEmptyLines.
+      if (C.NewlinesBefore > 0 &&
+          (C.Tok->is(tok::comment) || C.Tok->is(tok::r_brace) ||
+           C.Tok->is(tok::r_paren) || C.Tok->is(tok::semi))) {
+        alignTrailingComments(StartOfSequence, I, MinColumn);
+        MinColumn = 0;
+        MaxColumn = INT_MAX;
+        StartOfSequence = I + 1;
+        Newlines = 0;
+      }
       continue;
+    }
 
     if (Style.AlignTrailingComments.Kind == FormatStyle::TCAS_Leave) {
       const int OriginalSpaces =
