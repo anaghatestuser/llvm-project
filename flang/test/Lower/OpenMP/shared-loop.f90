@@ -9,14 +9,21 @@
 ! CHECK:    omp.parallel {
 ! CHECK:      omp.sections {
 ! CHECK:        omp.section {
-! CHECK:          %[[RES:.*]] = fir.do_loop %[[ARG0:.*]] = %{{.*}} to %{{.*}} step %{{.*}} iter_args(%[[ARG1:.*]] =
-! CHECK:            fir.store %[[ARG1]] to %[[DECL_I]]#0
+! CHECK:          fir.do_loop %[[ARG0:.*]] = %[[LB:.*]] to %[[UB:.*]] step %[[STEP:.*]] {
+! CHECK:            %[[IV:.*]] = fir.convert %[[ARG0]] : (index) -> i32
+! CHECK:            fir.store %[[IV]] to %[[DECL_I]]#0
 ! CHECK:            hlfir.assign
-! CHECK:            %[[LOAD_I:.*]] = fir.load %[[DECL_I]]#0
-! CHECK:            %[[RES_I:.*]] = arith.addi %[[LOAD_I]], %{{.*}}
-! CHECK:            fir.result %[[RES_I]]
 ! CHECK:          }
-! CHECK:          fir.store %[[RES]] to %[[DECL_I]]#0
+! CHECK:          %[[C0:.*]] = arith.constant 0 : index
+! CHECK:          %[[DIFF:.*]] = arith.subi %[[UB]], %[[LB]] : index
+! CHECK:          %[[ADDT:.*]] = arith.addi %[[DIFF]], %[[STEP]] : index
+! CHECK:          %[[TRIP:.*]] = arith.divsi %[[ADDT]], %[[STEP]] : index
+! CHECK:          %[[CMP:.*]] = arith.cmpi slt, %[[TRIP]], %[[C0]] : index
+! CHECK:          %[[SEL:.*]] = arith.select %[[CMP]], %[[C0]], %[[TRIP]] : index
+! CHECK:          %[[MUL:.*]] = arith.muli %[[SEL]], %[[STEP]] : index
+! CHECK:          %[[IDX:.*]] = arith.addi %[[LB]], %[[MUL]] : index
+! CHECK:          %[[LAST:.*]] = fir.convert %[[IDX]] : (index) -> i32
+! CHECK:          fir.store %[[LAST]] to %[[DECL_I]]#0
 ! CHECK:          omp.terminator
 ! CHECK:        }
 ! CHECK:        omp.terminator
@@ -47,15 +54,22 @@ end subroutine
 ! CHECK:      %[[DECL_PRIV_I:.*]]:2 = hlfir.declare %[[ALLOC_PRIV_I]]
 ! CHECK:      omp.sections {
 ! CHECK:        omp.section {
-! CHECK:          %[[RES:.*]] = fir.do_loop %[[ARG0:.*]] = %{{.*}} to %{{.*}} step %{{.*}} iter_args(%[[ARG1:.*]] =
-! CHECK-NOT:            fir.store %[[ARG1]] to %[[DECL_I]]#1
-! CHECK:            fir.store %[[ARG1]] to %[[DECL_PRIV_I]]#0
+! CHECK:          fir.do_loop %[[ARG0:.*]] = %[[LB:.*]] to %[[UB:.*]] step %[[STEP:.*]] {
+! CHECK:            %[[IV:.*]] = fir.convert %[[ARG0]] : (index) -> i32
+! CHECK-NOT:            fir.store %{{.*}} to %[[DECL_I]]#1
+! CHECK:            fir.store %[[IV]] to %[[DECL_PRIV_I]]#0
 ! CHECK:            hlfir.assign
-! CHECK:            %[[LOAD_I:.*]] = fir.load %[[DECL_PRIV_I]]#0
-! CHECK:            %[[RES_I:.*]] = arith.addi %[[LOAD_I]], %{{.*}}
-! CHECK:            fir.result %[[RES_I]]
 ! CHECK:          }
-! CHECK:          fir.store %[[RES]] to %[[DECL_PRIV_I]]#0
+! CHECK:          %[[C0:.*]] = arith.constant 0 : index
+! CHECK:          %[[DIFF:.*]] = arith.subi %[[UB]], %[[LB]] : index
+! CHECK:          %[[ADDT:.*]] = arith.addi %[[DIFF]], %[[STEP]] : index
+! CHECK:          %[[TRIP:.*]] = arith.divsi %[[ADDT]], %[[STEP]] : index
+! CHECK:          %[[CMP:.*]] = arith.cmpi slt, %[[TRIP]], %[[C0]] : index
+! CHECK:          %[[SEL:.*]] = arith.select %[[CMP]], %[[C0]], %[[TRIP]] : index
+! CHECK:          %[[MUL:.*]] = arith.muli %[[SEL]], %[[STEP]] : index
+! CHECK:          %[[IDX:.*]] = arith.addi %[[LB]], %[[MUL]] : index
+! CHECK:          %[[LAST:.*]] = fir.convert %[[IDX]] : (index) -> i32
+! CHECK:          fir.store %[[LAST]] to %[[DECL_PRIV_I]]#0
 ! CHECK:          omp.terminator
 ! CHECK:        }
 ! CHECK:        omp.terminator
@@ -87,15 +101,22 @@ end subroutine
 ! CHECK:      %[[DECL_PRIV_I:.*]]:2 = hlfir.declare %[[ALLOC_PRIV_I]]
 ! CHECK:      omp.sections {
 ! CHECK:        omp.section {
-! CHECK:          %[[RES:.*]] = fir.do_loop %[[ARG0:.*]] = %{{.*}} to %{{.*}} step %{{.*}} iter_args(%[[ARG1:.*]] =
-! CHECK-NOT:            fir.store %[[ARG1]] to %[[DECL_I]]#1
-! CHECK:            fir.store %[[ARG1]] to %[[DECL_PRIV_I]]#0
+! CHECK:          fir.do_loop %[[ARG0:.*]] = %[[LB:.*]] to %[[UB:.*]] step %[[STEP:.*]] {
+! CHECK:            %[[IV:.*]] = fir.convert %[[ARG0]] : (index) -> i32
+! CHECK-NOT:            fir.store %{{.*}} to %[[DECL_I]]#1
+! CHECK:            fir.store %[[IV]] to %[[DECL_PRIV_I]]#0
 ! CHECK:            hlfir.assign
-! CHECK:            %[[LOAD_I:.*]] = fir.load %[[DECL_PRIV_I]]#0
-! CHECK:            %[[RES_I:.*]] = arith.addi %[[LOAD_I]], %{{.*}}
-! CHECK:            fir.result %[[RES_I]]
 ! CHECK:          }
-! CHECK:          fir.store %[[RES]] to %[[DECL_PRIV_I]]#0
+! CHECK:          %[[C0:.*]] = arith.constant 0 : index
+! CHECK:          %[[DIFF:.*]] = arith.subi %[[UB]], %[[LB]] : index
+! CHECK:          %[[ADDT:.*]] = arith.addi %[[DIFF]], %[[STEP]] : index
+! CHECK:          %[[TRIP:.*]] = arith.divsi %[[ADDT]], %[[STEP]] : index
+! CHECK:          %[[CMP:.*]] = arith.cmpi slt, %[[TRIP]], %[[C0]] : index
+! CHECK:          %[[SEL:.*]] = arith.select %[[CMP]], %[[C0]], %[[TRIP]] : index
+! CHECK:          %[[MUL:.*]] = arith.muli %[[SEL]], %[[STEP]] : index
+! CHECK:          %[[IDX:.*]] = arith.addi %[[LB]], %[[MUL]] : index
+! CHECK:          %[[LAST:.*]] = fir.convert %[[IDX]] : (index) -> i32
+! CHECK:          fir.store %[[LAST]] to %[[DECL_PRIV_I]]#0
 ! CHECK:          omp.terminator
 ! CHECK:        }
 ! CHECK:        omp.terminator
