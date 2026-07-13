@@ -9,6 +9,7 @@
 #include "llvm/ExecutionEngine/Orc/MapperJITLinkMemoryManager.h"
 
 #include "llvm/ExecutionEngine/JITLink/JITLink.h"
+#include "llvm/Support/Error.h"
 #include "llvm/Support/Process.h"
 
 using namespace llvm::jitlink;
@@ -54,9 +55,58 @@ private:
 };
 
 MapperJITLinkMemoryManager::MapperJITLinkMemoryManager(
-    size_t ReservationGranularity, std::unique_ptr<MemoryMapper> Mapper)
-    : ReservationUnits(ReservationGranularity), AvailableMemory(AMAllocator),
-      Mapper(std::move(Mapper)) {}
+    size_t ReservationGranularity, std::unique_ptr<MemoryMapper> Mapper,
+    bool ColocatePerJITDylib)
+    : ReservationUnits(ReservationGranularity),
+      ColocatePerJITDylib(ColocatePerJITDylib), Mapper(std::move(Mapper)) {}
+
+// Lazily creates and stores Key's pool on first access. Pools are
+// heap-allocated behind unique_ptr so the returned reference survives map
+// rehashing, and AMAllocator (declared before the pools) outlives them.
+MapperJITLinkMemoryManager::AvailableMemoryMap &
+MapperJITLinkMemoryManager::getAvailableMemory(const JITLinkDylib *Key) {
+  auto &Pool = AvailableMemoryPools[Key];
+  if (!Pool)
+    Pool = std::make_unique<AvailableMemoryMap>(AMAllocator);
+  return *Pool;
+}
+
+void MapperJITLinkMemoryManager::allowSingleSlab() {
+  OnSecondSlab = []() -> Error {
+    return make_error<StringError>(
+        "JITDylib slab exhausted (single-slab mode); enable multiple slabs to "
+        "allow growth",
+        inconvertibleErrorCode());
+  };
+}
+
+void MapperJITLinkMemoryManager::allowMultipleSlabs() {
+  OnSecondSlab = []() -> Error { return Error::success(); };
+}
+
+void MapperJITLinkMemoryManager::setOnSecondSlab(
+    unique_function<Error()> Policy) {
+  OnSecondSlab = std::move(Policy);
+}
+
+size_t MapperJITLinkMemoryManager::defaultSlabSize() {
+  // Reserved (not committed) address space per slab.
+  if constexpr (sizeof(void *) >= 8)
+    return size_t(1) << 30; // 1 GiB on 64-bit hosts.
+  else
+    return size_t(10) << 20; // 10 MiB on 32-bit hosts.
+}
+
+Expected<std::unique_ptr<MapperJITLinkMemoryManager>>
+MapperJITLinkMemoryManager::CreateColocatingInProcess(
+    std::optional<size_t> ReservationGranularity) {
+  auto Mapper = InProcessMemoryMapper::Create();
+  if (!Mapper)
+    return Mapper.takeError();
+  return std::make_unique<MapperJITLinkMemoryManager>(
+      ReservationGranularity.value_or(defaultSlabSize()), std::move(*Mapper),
+      /*ColocatePerJITDylib=*/true);
+}
 
 void MapperJITLinkMemoryManager::allocate(const JITLinkDylib *JD, LinkGraph &G,
                                           OnAllocatedFunction OnAllocated) {
@@ -71,7 +121,11 @@ void MapperJITLinkMemoryManager::allocate(const JITLinkDylib *JD, LinkGraph &G,
 
   auto TotalSize = SegsSizes->total();
 
-  auto CompleteAllocation = [this, &G, BL = std::move(BL),
+  // Which pool to draw from: the JITDylib's own pool when colocating
+  // per-JITDylib, otherwise a single shared (nullptr) pool.
+  const JITLinkDylib *PoolKey = ColocatePerJITDylib ? JD : nullptr;
+
+  auto CompleteAllocation = [this, PoolKey, &G, BL = std::move(BL),
                              OnAllocated = std::move(OnAllocated)](
                                 Expected<ExecutorAddrRange> Result) mutable {
     if (!Result) {
@@ -105,10 +159,12 @@ void MapperJITLinkMemoryManager::allocate(const JITLinkDylib *JD, LinkGraph &G,
     }
 
     UsedMemory.insert({Result->Start, NextSegAddr - Result->Start});
+    AllocPoolKey[Result->Start] = PoolKey;
 
     if (NextSegAddr < Result->End) {
-      // Save the remaining memory for reuse in next allocation(s)
-      AvailableMemory.insert(NextSegAddr, Result->End - 1, true);
+      // Save the remaining memory for reuse by later allocations from the same
+      // pool.
+      getAvailableMemory(PoolKey).insert(NextSegAddr, Result->End - 1, true);
     }
     Mutex.unlock();
 
@@ -123,11 +179,12 @@ void MapperJITLinkMemoryManager::allocate(const JITLinkDylib *JD, LinkGraph &G,
 
   Mutex.lock();
 
-  // find an already reserved range that is large enough
+  // find an already reserved range in this pool that is large enough
   ExecutorAddrRange SelectedRange{};
 
-  for (AvailableMemoryMap::iterator It = AvailableMemory.begin();
-       It != AvailableMemory.end(); It++) {
+  AvailableMemoryMap &Avail = getAvailableMemory(PoolKey);
+  for (AvailableMemoryMap::iterator It = Avail.begin(); It != Avail.end();
+       It++) {
     if (It.stop() - It.start() + 1 >= TotalSize) {
       SelectedRange = ExecutorAddrRange(It.start(), It.stop() + 1);
       It.erase();
@@ -136,6 +193,13 @@ void MapperJITLinkMemoryManager::allocate(const JITLinkDylib *JD, LinkGraph &G,
   }
 
   if (SelectedRange.empty()) { // no already reserved range was found
+    // A reservation is needed. If this pool already owns one, reserving another
+    // ("second slab") may place its objects out of range, so consult the
+    // growth policy first.
+    if (!ReservedKeys.insert(PoolKey).second) {
+      if (auto Err = OnSecondSlab())
+        return CompleteAllocation(std::move(Err));
+    }
     auto TotalAllocation = alignTo(TotalSize, ReservationUnits);
     Mapper->reserve(TotalAllocation, std::move(CompleteAllocation));
   } else {
@@ -174,7 +238,11 @@ void MapperJITLinkMemoryManager::deallocate(
         ExecutorAddrDiff Size = UsedMemory[Addr];
 
         UsedMemory.erase(Addr);
-        AvailableMemory.insert(Addr, Addr + Size - 1, true);
+
+        // Return the range to the pool it was allocated from.
+        const JITLinkDylib *PoolKey = AllocPoolKey.lookup(Addr);
+        AllocPoolKey.erase(Addr);
+        getAvailableMemory(PoolKey).insert(Addr, Addr + Size - 1, true);
 
         FA.release();
       }
