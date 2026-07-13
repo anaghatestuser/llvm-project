@@ -43,12 +43,16 @@
 #include "llvm/IR/PassManager.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/IRReader/IRReader.h"
+#include "llvm/Linker/Linker.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/Regex.h"
 #include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Transforms/IPO/InstrumentorUtils.h"
+#include "llvm/Transforms/IPO/Internalize.h"
+#include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
+#include "llvm/Transforms/Utils/PromoteMemToReg.h"
 
 #include <cassert>
 #include <cstdint>
@@ -189,6 +193,8 @@ public:
   }
 
 private:
+  void linkRuntime();
+
   /// Indicate if the module should be instrumented based on the target.
   bool shouldInstrumentTarget();
 
@@ -237,6 +243,60 @@ static Regex createRegex(StringRef Str, StringRef Name, LLVMContext &Ctx) {
     return RX;
   }
   return Regex();
+}
+
+void InstrumentorImpl::linkRuntime() {
+  const auto RuntimeBitcode = IConf.RuntimeBitcode->getString();
+  if (RuntimeBitcode.empty())
+    return;
+
+  SMDiagnostic Err;
+  auto RTM = parseIRFile(RuntimeBitcode, Err, M.getContext());
+  if (!RTM) {
+    errs() << "ERROR: failed to parse runtime bitcode file '" << RuntimeBitcode
+           << "':\n";
+    Err.print(M.getName().data(), errs());
+    return;
+  }
+
+  auto InternalizeCallback = [&](Module &M, const StringSet<> &GVS) {
+    internalizeModule(M, [&GVS](const GlobalValue &GV) {
+      return !GV.hasName() || !GVS.count(GV.getName());
+    });
+  };
+
+  if (Linker::linkModules(M, std::move(RTM), 0, InternalizeCallback))
+    llvm_unreachable("failed to link in runtime bitcode");
+
+  if (!IConf.InlineRuntimeEagerly->getBool())
+    return;
+
+  for (auto [I, _] : IIRB.NewInsts) {
+    auto *CI = dyn_cast<CallInst>(I);
+    if (!CI || isa<IntrinsicInst>(CI))
+      continue;
+
+    InlineFunctionInfo IFI;
+    auto InlineResult = InlineFunction(*CI, IFI);
+    if (!InlineResult.isSuccess()) {
+      errs() << "WARNING: inlining of runtime call failed: "
+             << CI->getCalledFunction()->getName() << "\n";
+      errs() << "Reason: " << InlineResult.getFailureReason() << "\n";
+      errs() << "Signatures: " << *CI->getFunctionType() << " vs "
+             << *CI->getCalledFunction()->getFunctionType() << "\n";
+    }
+  }
+
+  for (auto It : IIRB.AllocaMap) {
+    auto *Fn = It.first.first;
+    DominatorTree DT(*Fn);
+    auto &Allocas = *It.second;
+    erase_if(Allocas,
+             [](const AllocaInst *AI) { return !isAllocaPromotable(AI); });
+    PromoteMemToReg(Allocas, DT);
+    delete It.second;
+  }
+  IIRB.AllocaMap.clear();
 }
 
 bool InstrumentorImpl::shouldInstrumentTarget() {
@@ -466,6 +526,8 @@ bool InstrumentorImpl::instrument() {
 
   for (Function &Fn : M)
     Changed |= instrumentFunction(Fn);
+
+  linkRuntime();
 
   return Changed;
 }
