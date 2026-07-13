@@ -1,7 +1,11 @@
+from __future__ import annotations
+
+import io
 import os
 import platform
 import subprocess
 import tempfile
+from typing import BinaryIO, Protocol, TextIO
 
 import lit.util
 from lit.ShCommands import GlobItem
@@ -204,6 +208,70 @@ def processRedirects(cmd, stdin_source, cmd_shenv, opened_files):
         std_fds[index] = fd
 
     return std_fds
+
+
+def as_binary_reader(stream: None | int | io.TextIOBase | BinaryIO) -> BinaryIO:
+    """Adapts an in-process builtin's stdin source into a binary, read()-able stream.
+
+    Args:
+        stream: The stdin source handed to the builtin by the pipeline dispatch:
+            None or a subprocess sentinel (subprocess.PIPE/DEVNULL/STDOUT) for no
+            input, a binary stream (BytesIO, a spool/temp file, a file opened
+            "rb"), or a text stream (a '<' redirect opened in text mode, or an
+            upstream stage's universal_newlines pipe).
+
+    Returns:
+        A binary, read()-able stream. Text streams are unwrapped to their
+        underlying buffer so an in-process builtin sees the same raw bytes a
+        real child process would, with no newline translation.
+    """
+    if stream is None or isinstance(stream, int):
+        # No real input to read.
+        return io.BytesIO(b"")
+    if isinstance(stream, io.TextIOBase):
+        buffer = getattr(stream, "buffer", None)
+        if buffer is not None:
+            return buffer
+        data = stream.read()
+        return io.BytesIO(data.encode() if isinstance(data, str) else data)
+    # Already a binary reader.
+    assert hasattr(stream, "read"), f"expected a binary reader, got {type(stream)!r}"
+    return stream
+
+
+class BinaryFileWriter:
+    """Writes bytes straight to a redirect file's fd, matching Popen's behavior.
+
+    processRedirects opens '>'/'>>'/'2>' targets in text mode, which is fine for
+    the subprocess path since Popen writes raw bytes to fileno() and bypasses the
+    text wrapper. An in-process builtin hands us bytes directly instead, so this
+    routes them to the same fd with os.write, byte-exact, with no newline
+    translation and no double encoding.
+    """
+
+    __slots__ = ("fd",)
+
+    def __init__(self, fileobj: TextIO) -> None:
+        self.fd = fileobj.fileno()  # fd is owned by opened_files; never closed here
+
+    def write(self, data: bytes) -> int:
+        return os.write(self.fd, data)
+
+
+def binary_fd(fileobj: TextIO) -> BinaryFileWriter:
+    """Wraps a redirect file object as a byte-exact writer for in-process builtins."""
+    return BinaryFileWriter(fileobj)
+
+
+class ByteWriter(Protocol):
+    """Structural type for anything InProcessPipe can write bytes to.
+
+    Both BinaryFileWriter and io.BytesIO satisfy this, so the call site
+    never needs to know which one it has.
+    """
+
+    def write(self, data: bytes) -> object:
+        ...
 
 
 def expand_glob(arg, cwd):
