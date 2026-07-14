@@ -1037,6 +1037,7 @@ const char *vTableClassNameForType(const CIRGenModule &cgm, const Type *ty) {
   case Type::OverflowBehavior:
   // GCC treats vector and complex types as fundamental types.
   case Type::Vector:
+    return "_ZTVN10__cxxabiv123__fundamental_type_infoE";
   case Type::ExtVector:
   case Type::ConstantMatrix:
   case Type::Complex:
