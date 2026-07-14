@@ -5727,6 +5727,41 @@ void computeKnownFPClass(const Value *V, const APInt &DemandedElts,
       Known.knownNot(fcNan | fcInf | fcNegative);
       break;
     }
+    case Intrinsic::convert_from_arbitrary_fp: {
+      auto *MD = cast<MetadataAsValue>(II->getArgOperand(1))->getMetadata();
+      StringRef FormatStr = cast<MDString>(MD)->getString();
+
+      const fltSemantics *SrcSemanticsPtr =
+          APFloat::getArbitraryFPSemantics(FormatStr);
+      // TODO: the unsupported formats should be handle way before this
+      // remove once the verifier is updated.
+      if (!SrcSemanticsPtr)
+        break;
+
+      const fltSemantics SrcSemantics = *SrcSemanticsPtr;
+      const fltSemantics DstSemantics =
+          II->getType()->getScalarType()->getFltSemantics();
+
+      if (!APFloat::semanticsHasNaN(SrcSemantics))
+        Known.knownNot(fcNan);
+      if (!APFloat::semanticsHasInf(SrcSemantics) &&
+          APFloat::isRepresentableBy(SrcSemantics, DstSemantics))
+        Known.knownNot(fcInf);
+
+      if (!APFloat::semanticsHasZero(SrcSemantics)) {
+        Known.knownNot(fcZero);
+      } else {
+        KnownBits IntKnown =
+            computeKnownBits(Op->getOperand(0), DemandedElts, Q, Depth + 1);
+        if (IntKnown.isNonZero())
+          Known.knownNot(fcPosZero);
+      }
+
+      // if src lands normaly in dest, result can never be sub-normal.
+      if (APFloat::isRepresentableAsNormalIn(SrcSemantics, DstSemantics))
+        Known.knownNot(fcSubnormal);
+      break;
+    }
     default:
       break;
     }
