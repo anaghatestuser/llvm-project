@@ -865,6 +865,13 @@ Changes in existing checks
   <clang-tidy/checks/readability/inconsistent-ifelse-braces>` check to
   correctly handle labeled statements of ``if``/``else`` bodies.
 
+- Improved :doc:`readability-named-parameter
+  <clang-tidy/checks/readability/named-parameter>` check by ignoring
+  standard tag dispatch types (e.g. ``std::in_place_t``,
+  ``std::allocator_arg_t``, ``std::nothrow_t``) that are used exclusively for
+  overload resolution. Added the :option:`TagDispatchTypes` option to allow
+  customizing the set of ignored types.
+
 - Improved :doc:`readability-non-const-parameter
   <clang-tidy/checks/readability/non-const-parameter>` check:
 
