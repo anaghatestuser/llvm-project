@@ -985,6 +985,13 @@ public:
     return GEPNoWrapFlags::fromRaw(GEPFlagsStorage);
   }
 
+  /// Returns the GEP no-wrap flags, or GEPNoWrapFlags::none() if this recipe
+  /// does not carry GEP flags.
+  GEPNoWrapFlags getGEPNoWrapFlagsOrNone() const {
+    return OpType == OperationType::GEPOp ? getGEPNoWrapFlags()
+                                          : GEPNoWrapFlags::none();
+  }
+
   /// Returns true if the recipe has a comparison predicate.
   bool hasPredicate() const {
     return OpType == OperationType::Cmp || OpType == OperationType::FCmp;
